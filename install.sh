@@ -84,6 +84,14 @@ BIND=${BIND:-$OLD_BIND}
 [[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT > 1024 && PORT < 65536 )) || { echo 'Invalid port'; exit 1; }
 [[ "$USERNAME" =~ ^[a-zA-Z0-9._-]{1,64}$ ]] || { echo 'Use 1-64 letters, digits, dot, underscore or hyphen in login'; exit 1; }
 [[ "$PASSWORD" != *$'\n'* && "$PASSWORD" != *$'\r'* && "$BIND" != *$'\n'* && "$BIND" != *$'\r'* ]] || { echo 'Values must fit a single line'; exit 1; }
+[[ "$BIND" =~ ^[a-zA-Z0-9.:%_-]+$ ]] || { echo 'Invalid bind address'; exit 1; }
+HEALTH_HOST="$BIND"
+case "$BIND" in
+    0.0.0.0) HEALTH_HOST=127.0.0.1 ;;
+    ::) HEALTH_HOST='[::1]' ;;
+    *:*) HEALTH_HOST="[$BIND]" ;;
+esac
+HEALTH_URL="http://$HEALTH_HOST:$PORT/healthz"
 PACKAGES=()
 command -v docker >/dev/null || PACKAGES+=(docker.io)
 command -v git >/dev/null || PACKAGES+=(git)
@@ -144,10 +152,10 @@ docker run -d --name destructive-farm --restart unless-stopped --network host \
     --read-only --cap-drop ALL --security-opt no-new-privileges \
     --memory 5g --pids-limit 256 --tmpfs /tmp:rw,size=512m,uid=10001,gid=10001,mode=1777 \
     --env-file "$BASE/farm.env" -v "$BASE/data:/data" \
-    --health-cmd "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:$PORT/healthz\")'" \
+    --health-cmd "python -c 'import urllib.request; urllib.request.urlopen(\"$HEALTH_URL\")'" \
     --health-interval 30s --health-timeout 5s --health-retries 3 destructive-farm:next || recover
 for attempt in $(seq 1 30); do
-    if curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
+    if curl --noproxy '*' -fsS "$HEALTH_URL" >/dev/null 2>&1; then
         echo "Farm started on port $PORT"
         echo "Credentials saved in $BASE/farm.env"
         cat "$BASE/farm.env"
