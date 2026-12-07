@@ -59,7 +59,7 @@ call('POST', f"scripts/{script['id']}/stop")
 
 ## История
 
-`/runs` принимает `service_id`, `script_id`, `only_flags=1`, `since=TIMESTAMP`, `limit` от 1 до 200 и `offset`. Возвращает `items` и `total`. Один run соответствует одной цели. `found` считает уникальные флаги в этом запуске, `fresh` первые находки во всей базе. Разность отражает локальные дубли. Статусы `RUNNING`, `OK`, `ERROR`, `TIMEOUT`, `OUTPUT_LIMIT`, `REGEX_ERROR`, `INTERRUPTED`.
+`/runs` принимает `service_id`, `script_id`, `only_flags=1`, `since=TIMESTAMP`, `limit` от 1 до 200 и `offset`. Возвращает `items` и `total`. Один run соответствует одной цели. `found` считает уникальные флаги в этом запуске, `fresh` первые находки во всей базе. Разность отражает локальные дубли. Статусы `RUNNING`, `OK`, `STOPPED`, `ERROR`, `TIMEOUT`, `OUTPUT_LIMIT`, `REGEX_ERROR`, `INTERRUPTED`.
 
 `/flags` принимает `status`, `service_id`, `script_name`, `target`, `q`, `limit`, `offset`. `q` ищет подстроку в флаге и ответе жюри. `script_name` и `target` соответствуют первой находке. Последующие источники доступны через `/flag`. Значения query string должны быть URL-encoded.
 

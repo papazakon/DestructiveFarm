@@ -49,12 +49,25 @@ if docker inspect destructive-farm >/dev/null 2>&1; then
     PREVIOUS_NAME="destructive-farm-previous-$(date +%s)"
     docker rename destructive-farm "$PREVIOUS_NAME"
 fi
+recover() {
+    docker logs --tail 40 destructive-farm || true
+    if [[ -n "$PREVIOUS_NAME" ]]; then
+        docker stop -t 10 destructive-farm || true
+        docker rename destructive-farm "destructive-farm-failed-$(date +%s)" || true
+        docker rename "$PREVIOUS_NAME" destructive-farm
+        docker start destructive-farm
+        echo 'Startup check failed. Previous container restarted. Backups were preserved.'
+    else
+        echo 'Startup check failed. Inspect the container logs above.'
+    fi
+    exit 1
+}
 docker run -d --name destructive-farm --restart unless-stopped --network host \
     --read-only --cap-drop ALL --security-opt no-new-privileges \
     --memory 2g --pids-limit 256 --tmpfs /tmp:rw,size=512m,uid=10001,gid=10001,mode=1777 \
     --env-file "$BASE/farm.env" -v "$BASE/data:/data" \
     --health-cmd "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:$PORT/healthz\")'" \
-    --health-interval 30s --health-timeout 5s --health-retries 3 destructive-farm:next
+    --health-interval 30s --health-timeout 5s --health-retries 3 destructive-farm:next || recover
 for attempt in $(seq 1 30); do
     if curl -fsS "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
         echo "Farm started on port $PORT"
@@ -64,14 +77,4 @@ for attempt in $(seq 1 30); do
     fi
     sleep 1
 done
-docker logs --tail 40 destructive-farm
-if [[ -n "$PREVIOUS_NAME" ]]; then
-    docker stop -t 10 destructive-farm || true
-    docker rename destructive-farm "destructive-farm-failed-$(date +%s)"
-    docker rename "$PREVIOUS_NAME" destructive-farm
-    docker start destructive-farm
-    echo 'Startup check failed. Previous container restarted. Backups were preserved.'
-else
-    echo 'Startup check failed. Inspect the container logs above.'
-fi
-exit 1
+recover
