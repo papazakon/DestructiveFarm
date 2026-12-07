@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import sqlite3
 
 from farm import storage
 from farm.statistics import snapshot
@@ -133,6 +135,21 @@ class StatisticsTest(unittest.TestCase):
         bad = client.post('/api/v1/scripts/validate', headers=headers, json={'code':'def broken('})
         self.assertEqual(bad.status_code, 400)
         self.assertIn('строка', bad.get_json()['error'])
+
+    def test_invalid_inputs_and_database_failure_are_controlled(self):
+        os.environ['FARM_TOKEN'] = 'test-token'
+        from farm.app import app
+        client = app.test_client()
+        headers = {'X-Token':'test-token'}
+        for targets in ([None], [{'address':None}], [{'address':'local:5','team':None}], ['no-port']):
+            response = client.post('/api/v1/services', headers=headers, json={
+                'name':'bad', 'targets':targets, 'flag_regex':'FLAG', 'period':30,'timeout':5})
+            self.assertEqual(response.status_code, 400, targets)
+        for window in ('nan', 'inf', '-1', '0', '604801'):
+            self.assertEqual(client.get('/api/v1/stats?window='+window, headers=headers).status_code, 400)
+        with patch.object(storage, 'rows', side_effect=sqlite3.OperationalError('database or disk is full')):
+            with self.assertLogs(app.logger, level='ERROR'):
+                self.assertEqual(client.get('/api/v1/services', headers=headers).status_code, 503)
 
 
 if __name__ == '__main__':
