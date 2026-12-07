@@ -582,13 +582,29 @@ details {
 .table-wrap td:not(.code) { max-width: 280px; overflow-wrap: break-word; }
 .service-list, .script-list { display: grid; gap: 8px; margin-top: 12px; }
 .service-list .service {
+    display: block;
+    padding: 0;
+    margin: 0;
+    min-height: 74px;
+    overflow: hidden;
+}
+.service-summary {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
     gap: 18px;
     padding: 12px 16px;
-    margin: 0;
-    min-height: 74px;
+    min-height: 64px;
+}
+.service-expanded {
+    border-top: 1px solid #283647;
+    padding: 12px 16px 16px;
+    background: #0e1722;
+}
+.service-tools { margin-bottom: 6px; }
+.disclosure { display: inline-block; width: 18px; color: #71d7b4; }
+.inline-pager { margin-bottom: 0; }
+.service.expanded { border-color: #3b5b54; }
 }
 .service-open {
     border: 0;
@@ -645,9 +661,10 @@ header { margin-bottom: 18px; }
     .script-list .script > .actions { grid-column: 1 / -1; }
 }
 @media(max-width:650px) {
-    .service-list .service { gap: 10px; padding: 10px 12px; }
-    .service-list .service > .actions { gap: 4px; }
-    .service-list .service > .actions button { padding: 8px; }
+    .service-summary { gap: 8px; padding: 10px 12px; }
+    .service-summary > .actions { gap: 4px; }
+    .service-summary > .actions button { padding: 8px; }
+    .service-expanded { padding: 10px 12px 12px; }
     .service-open { font-size: 14px; }
     .service-list .accepted-count strong { font-size: 24px; }
     .script-list .script { padding: 12px; }
@@ -751,10 +768,11 @@ button.link {
 .metric { padding: 12px; }
 .metric span { font-size: 12px; }
 .metric strong { font-size: 26px; margin-top: 6px; }
-.service-list .service { min-height: 64px; padding: 10px 14px; }
+.service-list .service { min-height: 64px; }
+.service-summary { padding: 10px 14px; }
 .service-open { padding: 4px 0; }
 @media(max-width:650px) {
     .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .metric strong { font-size: 24px; }
-    .service-list .service { padding: 10px 12px; }
+    .service-summary { padding: 10px 12px; }
 }

@@ -184,6 +184,10 @@ function lastRun(script) {
     return `${ago(last.started)} · ${last.found} флаг.${last.own_found ? ` <span class="own-count">+ ${last.own_found} своих</span>` : ''} <button class="result-badge" data-run="${last.id}" title="Открыть результат и вывод">${badge(status)}</button>`;
 }
 
+function scriptRow(script) {
+    return `<div class="script"><div class="script-text"><div class="script-title">${escapeHTML(script.name)} ${ownBadge('scripts', script.id)} ${script.long_running ? `<span class="slow-warning" title="Обход выполняется ${Math.floor(script.running_seconds)} с, дольше периода. Допустимо до ${script.max_instances || script.group_max_instances} параллельных обходов.">!</span>` : ''} ${script.running_instances > 1 ? `<span class="badge RUNNING" title="Параллельных обходов">${script.running_instances}×</span>` : ''}</div><div class="script-meta">${lastRun(script)}</div></div>${acceptedCounter(lifetimeFor('scripts', script.id), 'data-script-stats', script.id)}<div class="actions">${toggleButton(script)}<button data-history="${script.id}">История</button><button data-edit-script="${script.id}">Код</button></div></div>`;
+}
+
 function renderServices() {
     const activeIds = new Set(services.filter(service => !service.archived).map(service => service.id));
     const filterServices = archiveView ? services : services.filter(service => !service.archived);
@@ -194,33 +198,32 @@ function renderServices() {
     choices($('#flag-script'), filterScripts, 'Все скрипты');
     choices($('#own-service'), filterServices, 'Все сервисы');
     choices($('#own-script'), filterScripts, 'Все скрипты');
-    const selected = services.find(service => service.id === selectedService);
+    const selected = services.find(service => service.id === selectedService && Boolean(service.archived) === archiveView);
     if (selectedService && !selected) selectedService = null;
-    $('#back-services').hidden = !selected;
-    $('#show-archive').hidden = Boolean(selected);
+    $('#back-services').hidden = true;
+    $('#show-archive').hidden = false;
     $('#show-archive').textContent = archiveView ? 'Активные сервисы' : 'Архив';
-    $('#service-view-name').textContent = selected ? selected.name : archiveView ? 'Архив сервисов' : 'Сервисы';
-    $('#add-service').textContent = selected ? '+ Скрипт' : '+ Добавить сервис';
-    $('#service-detail-actions').innerHTML = selected ? `<button data-service-edit="${selected.id}">Настройки сервиса</button><button data-service-history="${selected.id}">История сервиса</button>${selected.own_target ? `<button data-own-service="${selected.id}">Наши флаги</button>` : ''}` : '';
-    const items = selected ? scripts.filter(script => script.service_id === selected.id) : services.filter(service => Boolean(service.archived) === archiveView);
+    $('#service-view-name').textContent = archiveView ? 'Архив сервисов' : 'Сервисы';
+    $('#add-service').textContent = '+ Добавить сервис';
+    $('#service-detail-actions').innerHTML = '';
+    const items = services.filter(service => Boolean(service.archived) === archiveView);
     const pages = Math.max(1, Math.ceil(items.length / SERVICE_PAGE_SIZE));
-    if (selected) scriptPage = Math.min(scriptPage, pages - 1);
-    else servicePage = Math.min(servicePage, pages - 1);
-    const page = selected ? scriptPage : servicePage;
-    const visible = items.slice(page * SERVICE_PAGE_SIZE, (page + 1) * SERVICE_PAGE_SIZE);
-    if (selected) {
-        $('#services').className = 'script-list';
-        $('#services').innerHTML = visible.map(script => `<div class="script"><div class="script-text"><div class="script-title">${escapeHTML(script.name)} ${ownBadge('scripts', script.id)} ${script.long_running ? `<span class="slow-warning" title="Обход выполняется ${Math.floor(script.running_seconds)} с, дольше периода. Допустимо до ${script.max_instances || script.group_max_instances} параллельных обходов.">!</span>` : ''} ${script.running_instances > 1 ? `<span class="badge RUNNING" title="Параллельных обходов">${script.running_instances}×</span>` : ''}</div><div class="script-meta">${lastRun(script)}</div></div>${acceptedCounter(lifetimeFor('scripts', script.id), 'data-script-stats', script.id)}<div class="actions">${toggleButton(script)}<button data-history="${script.id}">История</button><button data-edit-script="${script.id}">Код</button></div></div>`).join('') || '<div class="empty">Добавь Python-файл или вставь код.</div>';
-    } else {
-        $('#services').className = 'service-list';
-        $('#services').innerHTML = visible.map(service => {
-            const stop = scripts.some(script => script.service_id === service.id && (script.enabled || script.running));
-            return `<article class="service"><div class="service-text"><button class="service-open" data-open-service="${service.id}" title="${escapeHTML(service.name)}">${escapeHTML(service.name)}</button>${ownBadge('services', service.id)}</div>${acceptedCounter(lifetimeFor('services', service.id), 'data-service-stats', service.id)}<div class="actions"><button data-service-edit="${service.id}" title="Настройки сервиса">⚙</button><button data-service-${stop ? 'stop' : 'start'}="${service.id}" class="toggle ${stop ? 'stop' : 'start'}" title="${stop ? 'Остановить все скрипты' : 'Запустить все скрипты'}" ${service.archived ? 'disabled' : ''}>${stop ? '■' : '▶'}</button></div></article>`;
-        }).join('') || '<div class="empty">Сервисов пока нет.</div>';
-    }
-    $('#services-page').textContent = `${page + 1} / ${pages}`;
-    $('#services-prev').disabled = page === 0;
-    $('#services-next').disabled = page + 1 >= pages;
+    servicePage = Math.min(servicePage, pages - 1);
+    const visible = items.slice(servicePage * SERVICE_PAGE_SIZE, (servicePage + 1) * SERVICE_PAGE_SIZE);
+    $('#services').className = 'service-list';
+    $('#services').innerHTML = visible.map(service => {
+        const open = selectedService === service.id;
+        const serviceScripts = scripts.filter(script => script.service_id === service.id);
+        const scriptPages = Math.max(1, Math.ceil(serviceScripts.length / SERVICE_PAGE_SIZE));
+        if (open) scriptPage = Math.min(scriptPage, scriptPages - 1);
+        const scriptVisible = serviceScripts.slice(scriptPage * SERVICE_PAGE_SIZE, (scriptPage + 1) * SERVICE_PAGE_SIZE);
+        const stop = serviceScripts.some(script => script.enabled || script.running);
+        const expanded = open ? `<div class="service-expanded"><div class="actions service-tools"><button data-service-edit="${service.id}">Настройки</button><button data-service-history="${service.id}">История</button>${service.own_target ? `<button data-own-service="${service.id}">Наши флаги</button>` : ''}<button class="primary" data-add-script="${service.id}">+ Скрипт</button></div><div class="script-list">${scriptVisible.map(scriptRow).join('') || '<div class="empty">Добавь Python-файл или вставь код.</div>'}</div>${scriptPages > 1 ? `<div class="toolbar pager inline-pager"><button data-script-prev="${service.id}" ${scriptPage === 0 ? 'disabled' : ''}>Назад</button><span>${scriptPage + 1} / ${scriptPages}</span><button data-script-next="${service.id}" ${scriptPage + 1 >= scriptPages ? 'disabled' : ''}>Далее</button></div>` : ''}</div>` : '';
+        return `<article class="service ${open ? 'expanded' : ''}"><div class="service-summary"><div class="service-text"><button class="service-open" data-open-service="${service.id}" title="${open ? 'Свернуть' : 'Развернуть'} ${escapeHTML(service.name)}"><span class="disclosure">${open ? '▾' : '▸'}</span>${escapeHTML(service.name)}</button>${ownBadge('services', service.id)}</div>${acceptedCounter(lifetimeFor('services', service.id), 'data-service-stats', service.id)}<div class="actions"><button data-service-edit="${service.id}" title="Настройки сервиса">⚙</button><button data-service-${stop ? 'stop' : 'start'}="${service.id}" class="toggle ${stop ? 'stop' : 'start'}" title="${stop ? 'Остановить все скрипты' : 'Запустить все скрипты'}" ${service.archived ? 'disabled' : ''}>${stop ? '■' : '▶'}</button></div></div>${expanded}</article>`;
+    }).join('') || '<div class="empty">Сервисов пока нет.</div>';
+    $('#services-page').textContent = `${servicePage + 1} / ${pages}`;
+    $('#services-prev').disabled = servicePage === 0;
+    $('#services-next').disabled = servicePage + 1 >= pages;
 }
 
 async function openTab(name) {
@@ -485,7 +488,7 @@ document.addEventListener('click', async event => {
         if (data.tab) {
             await openTab(data.tab);
         }
-        if (data.openService) { selectedService = +data.openService; scriptPage = 0; renderServices(); }
+        if (data.openService) { const id = +data.openService; selectedService = selectedService === id ? null : id; scriptPage = 0; renderServices(); }
         if (data.serviceEdit) showService(+data.serviceEdit);
         if (data.ownService || data.ownScript) {
             $('#own-service').value = data.ownService || '';
@@ -494,6 +497,8 @@ document.addEventListener('click', async event => {
             await openTab('own');
         }
         if (data.addScript) await showScript(+data.addScript);
+        if (data.scriptPrev) { scriptPage = Math.max(0, scriptPage - 1); renderServices(); }
+        if (data.scriptNext) { scriptPage++; renderServices(); }
         if (data.editScript) await showScript(null, +data.editScript);
         if (data.start || data.stop) {
             await api(`scripts/${data.start || data.stop}/${data.start?'start':'stop'}`, 'POST');
@@ -521,11 +526,11 @@ document.addEventListener('click', async event => {
         notice(error);
     }
 });
-$('#add-service').onclick = () => selectedService ? showScript(selectedService) : showService();
+$('#add-service').onclick = () => showService();
 $('#back-services').onclick = () => { selectedService = null; renderServices(); };
-$('#show-archive').onclick = () => { archiveView = !archiveView; servicePage = 0; renderServices(); };
-$('#services-prev').onclick = () => { if (selectedService) scriptPage--; else servicePage--; renderServices(); };
-$('#services-next').onclick = () => { if (selectedService) scriptPage++; else servicePage++; renderServices(); };
+$('#show-archive').onclick = () => { archiveView = !archiveView; selectedService = null; servicePage = 0; renderServices(); };
+$('#services-prev').onclick = () => { selectedService = null; servicePage--; renderServices(); };
+$('#services-next').onclick = () => { selectedService = null; servicePage++; renderServices(); };
 $('#script-file').onchange = async event => {
     const file = event.target.files[0];
     if (!file) return;
