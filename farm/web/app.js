@@ -83,7 +83,14 @@ function fillForm(form, data) {
 
 function choices(select, items, all) {
     const value = select.value;
-    const options = `<option value="">${all}</option>` + items.map(item => `<option value="${item.id}">${escapeHTML(item.name)}</option>`).join('');
+    const labels = items.map(item => item.service_name ? item.service_name + ' / ' + item.name : item.name);
+    const counts = new Map();
+    for (const label of labels) counts.set(label, (counts.get(label) || 0) + 1);
+    const options = `<option value="">${all}</option>` + items.map((item, index) => {
+        const label = labels[index];
+        const display = counts.get(label) > 1 ? label + ' (#' + item.id + ')' : label;
+        return `<option value="${item.id}">${escapeHTML(display)}</option>`;
+    }).join('');
     if (select.innerHTML !== options) {
         select.innerHTML = options;
         select.value = value;
