@@ -332,6 +332,7 @@ def backup():
 
 def main():
     import fcntl
+    import signal
     from waitress import serve
     if not os.environ.get('FARM_PASSWORD') or not os.environ.get('FARM_TOKEN'):
         raise RuntimeError('Set FARM_PASSWORD and FARM_TOKEN before starting')
@@ -339,6 +340,13 @@ def main():
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     store.init()
     engine.start()
+    def terminate(signum, frame):
+        with engine.lock:
+            for process in list(engine.processes.values()):
+                from farm.engine import kill_group
+                kill_group(process)
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, terminate)
     serve(app, host=os.environ.get('FARM_BIND', '0.0.0.0'), port=int(os.environ.get('FARM_PORT', 48763)), threads=12)
 
 

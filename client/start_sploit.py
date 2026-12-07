@@ -182,7 +182,7 @@ def check_sploit(args):
             args.interpreter = SCRIPT_EXTENSIONS[extension]
             logging.info('Using interpreter `{}`'.format(args.interpreter))
 
-    if not os_windows:
+    if not os_windows and args.interpreter is None:
         file_mode = os.stat(path).st_mode
         # TODO: May be check the owner and other X flags properly?
         if not file_mode & stat.S_IXUSR:

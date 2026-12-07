@@ -38,6 +38,8 @@ def script(service, name, code, **kwargs):
 
 def main():
     assert requests.get(BASE + '/api/v1/services', timeout=10).status_code == 401
+    assert session.get(BASE + '/static/app.css', timeout=10).status_code == 200
+    assert session.get(BASE + '/static/app.js', timeout=10).status_code == 200
     service = api('services', 'POST', dict(name='Demo HTTP', targets=['127.0.0.1:48764','127.0.0.1:48766'],
                   flag_regex='(DEMO_[a-f0-9]{24})', period=4, timeout=3))['id']
     source = (Path(__file__).parent.parent / 'examples/demo_script.py').read_text()
@@ -85,7 +87,7 @@ def submit_flags(flags, config):
     upload.raise_for_status()
     created_scripts.append(upload.json()['id'])
     assert session.get(BASE+'/api/get_config?service_id='+str(service),timeout=10).json()['FLAG_FORMAT'].startswith('(')
-    result = api('flags','POST',[{'flag':'MANUAL_DEMO','sploit':'external','team':'local'}]*2)
+    result = api('flags','POST',[{'flag':'MANUAL_DEMO_' + str(time.time_ns()),'sploit':'external','team':'local'}]*2)
     assert result['fresh']==1 and result['duplicates']==1
     assert api('runs?only_flags=1')['items']
     assert session.get(BASE+'/api/v1/backup',timeout=10).content.startswith(b'SQLite format 3')

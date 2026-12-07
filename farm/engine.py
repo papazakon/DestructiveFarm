@@ -153,6 +153,9 @@ class Engine:
             with self.lock:
                 self.processes.pop((script['id'], run_id), None)
         text = output.decode('utf-8', errors='replace')
+        enabled = store.rows('SELECT enabled FROM scripts WHERE id=?', (script['id'],))
+        if enabled and not enabled[0]['enabled']:
+            status = 'STOPPED'
         try:
             matches = regex.finditer(pattern, text, timeout=.2)
             values = list(dict.fromkeys(match.group(0) for _, match in zip(range(MAX_MATCHES), matches)))

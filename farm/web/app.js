@@ -49,7 +49,8 @@ const examples = {
     }
 };
 async function api(path, method = 'GET', body) {
-    const response = await fetch(path.startsWith('/api/') ? path : '/api/v1/' + path, {
+    const apiPath = path.startsWith('/api/') ? path : '/api/v1/' + path;
+    const response = await fetch(new URL(apiPath, window.location.origin), {
         method,
         headers: body === undefined ? {} : {
             'Content-Type': 'application/json'
