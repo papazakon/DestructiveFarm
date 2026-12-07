@@ -211,6 +211,11 @@ class StatisticsTest(unittest.TestCase):
         self.assertEqual(detail['is_own'], 1)
         self.assertTrue(all(row['status']=='OWN' and row['attempts']==0 for row in detail['flags']))
         self.assertEqual(storage.rows('SELECT * FROM flags'), [])
+        last = snapshot(300)['last_runs'][0]
+        self.assertEqual((last['found'],last['own_found']),(0,2))
+        storage.init()
+        self.assertEqual(len(storage.rows('SELECT * FROM own_findings')),2)
+        self.assertEqual(storage.rows('SELECT * FROM flags'), [])
 
     def test_own_target_validation_and_preservation(self):
         os.environ['FARM_TOKEN'] = 'test-token'
@@ -228,6 +233,9 @@ class StatisticsTest(unittest.TestCase):
         value['own_target']=''
         value['max_instances']=1.5
         self.assertEqual(client.put('/api/v1/services/1',headers=headers,json=value).status_code,400)
+        for field in ('period','timeout','max_instances'):
+            value = {'service_id':1,'name':'get.py','code':'import sys\nprint(sys.argv[1])',field:0}
+            self.assertEqual(client.put('/api/v1/scripts/1',headers=headers,json=value).status_code,400)
 
     def test_scheduler_claim_reads_current_config_and_limits(self):
         from farm.engine import Engine

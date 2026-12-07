@@ -741,3 +741,16 @@ button.link {
         padding: 15px
     }
 }
+
+/* Keep the summary short even in a narrow desktop window. */
+.metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.metric { padding: 12px; }
+.metric span { font-size: 12px; }
+.metric strong { font-size: 26px; margin-top: 6px; }
+.service-list .service { min-height: 64px; padding: 10px 14px; }
+.service-open { padding: 4px 0; }
+@media(max-width:650px) {
+    .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .metric strong { font-size: 24px; }
+    .service-list .service { padding: 10px 12px; }
+}

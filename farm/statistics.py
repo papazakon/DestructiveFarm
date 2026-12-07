@@ -52,7 +52,9 @@ def snapshot(window):
                 (SELECT script_id,MAX(id) AS id FROM runs GROUP BY script_id) chosen ON chosen.id=r.id)
             SELECT r.script_id,COALESCE(MAX(CASE WHEN r.status IN ('ERROR','TIMEOUT','REGEX_ERROR','OUTPUT_LIMIT') THEN r.id END),MAX(r.id)) AS id,
                 MIN(r.started) AS started,MAX(r.finished) AS finished,
-                SUM(r.found) AS found,SUM(r.fresh) AS fresh,COUNT(*) AS targets,
+                SUM(CASE WHEN r.is_own=0 THEN r.found ELSE 0 END) AS found,
+                SUM(CASE WHEN r.is_own=1 THEN r.found ELSE 0 END) AS own_found,
+                SUM(r.fresh) AS fresh,COUNT(*) AS targets,
                 SUM(r.finished IS NULL) AS running,
                 GROUP_CONCAT(DISTINCT r.status) AS statuses
             FROM latest chosen JOIN runs r ON r.script_id=chosen.script_id AND

@@ -40,6 +40,10 @@ def instances(value):
     return int(value)
 
 
+def optional_number(value, maximum=86400):
+    return None if value is None or value == '' else number(value, maximum=maximum)
+
+
 def pattern(value):
     if not isinstance(value, str) or not value or len(value) > 2000:
         fail('Flag regex is required, maximum 2000 characters')
@@ -315,9 +319,9 @@ def save_script(sid=None):
         fail('Service not found')
     values = (service_id, name(data['name']), code(data['code']),
               pattern(data['flag_regex']) if data.get('flag_regex') else None,
-              number(data['period']) if data.get('period') else None,
-              number(data['timeout'], maximum=300) if data.get('timeout') else None, time.time())
-    values += (instances(data['max_instances']) if data.get('max_instances') else None,)
+              optional_number(data.get('period')),
+              optional_number(data.get('timeout'), maximum=300), time.time())
+    values += (None if data.get('max_instances') in (None,'') else instances(data['max_instances']),)
     with engine.lock, store.connect() as db:
         if sid:
             if sid in engine.active:

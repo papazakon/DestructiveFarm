@@ -181,7 +181,7 @@ function lastRun(script) {
     const statuses = last.statuses.split(',');
     let status = statuses.length === 1 ? statuses[0] : 'PARTIAL';
     if (script.running) status = 'RUNNING';
-    return `${ago(last.started)} · ${last.found} флаг. <button class="result-badge" data-run="${last.id}" title="Открыть результат и вывод">${badge(status)}</button>`;
+    return `${ago(last.started)} · ${last.found} флаг.${last.own_found ? ` <span class="own-count">+ ${last.own_found} своих</span>` : ''} <button class="result-badge" data-run="${last.id}" title="Открыть результат и вывод">${badge(status)}</button>`;
 }
 
 function renderServices() {
@@ -192,8 +192,8 @@ function renderServices() {
     choices($('#flag-service'), filterServices, 'Все сервисы');
     choices($('#history-script'), filterScripts, 'Все скрипты');
     choices($('#flag-script'), filterScripts, 'Все скрипты');
-    choices($('#own-service'), services, 'Все сервисы');
-    choices($('#own-script'), scripts, 'Все скрипты');
+    choices($('#own-service'), filterServices, 'Все сервисы');
+    choices($('#own-script'), filterScripts, 'Все скрипты');
     const selected = services.find(service => service.id === selectedService);
     if (selectedService && !selected) selectedService = null;
     $('#back-services').hidden = !selected;
@@ -228,6 +228,7 @@ async function openTab(name) {
     document.querySelectorAll('.tab').forEach(tab => tab.hidden = tab.id !== name);
     document.querySelectorAll('[data-tab]').forEach(button => button.classList.toggle('selected', button.dataset.tab === name));
     $('#title').textContent = document.querySelector(`[data-tab="${name}"]`).textContent;
+    window.scrollTo({top:0});
     if (name === 'settings') await loadSettings();
     await refresh();
 }

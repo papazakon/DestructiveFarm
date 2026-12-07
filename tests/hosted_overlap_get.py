@@ -46,6 +46,7 @@ with urllib.request.urlopen("http://%s:%s/flag?delay=DELAY" % (sys.argv[1], sys.
 script_id = api('scripts'+('/'+str(script['id']) if script else ''),
                 'PUT' if script else 'POST',dict(service_id=service_id,name='slow_get.py',code=source))['id']
 started = time.time()
+before = max((row['id'] for row in api(f'runs?script_id={script_id}&limit=1')['items']),default=0)
 api(f'scripts/{script_id}/start','POST')
 overlap = warned = False
 previous = None
@@ -60,7 +61,7 @@ try:
         if status != previous:
             print('STATE',round(time.time()-started,1),status,flush=True)
             previous = status
-        runs = [row for row in api(f'runs?script_id={script_id}&limit=100')['items'] if row['started']>=started]
+        runs = [row for row in api(f'runs?script_id={script_id}&limit=100')['items'] if row['id']>before]
         completed = [row for row in runs if row['status']=='OK']
         if len(completed)>=2:
             assert overlap and warned
