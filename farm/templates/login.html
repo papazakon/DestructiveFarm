@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Вход · DestructiveFarm</title>
+    <link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="auth-page">
+    <section class="auth-card">
+        <div class="brand">Destructive<span>Farm</span></div>
+        <h1>Вход в ферму</h1>
+        <p class="muted">Управление скриптами и сдачей флагов</p>
+        <form action="/login" method="post">
+            <label for="username">Логин</label>
+            <input id="username" name="username" autocomplete="username" value="{{ username }}" required autofocus>
+            <label for="password">Пароль</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required>
+            <label class="inline remember-choice"><input name="remember" type="checkbox" checked>Запомнить вход на 30 дней</label>
+            {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+            <button type="submit" class="primary">Войти</button>
+        </form>
+        <p class="muted auth-hint">Логин и пароль заданы при установке. Браузер может сохранить их для следующего входа.</p>
+    </section>
+</body>
+</html>

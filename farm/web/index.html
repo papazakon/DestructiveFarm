@@ -12,15 +12,7 @@
  </head>
  <body>
   <aside>
-   <a class="brand" href="/">
-    Destructive
-    <span>
-     Farm
-    </span>
-   </a>
-   <p class="muted">
-    CTF control room
-   </p>
+   <a class="brand" href="/">Destructive<span>Farm</span></a>
    <nav>
     <button class="selected" data-tab="scripts">
      Сервисы и скрипты
@@ -32,6 +24,9 @@
      Протокол жюри
     </button>
    </nav>
+   <form action="/logout" method="post" class="logout-form">
+    <button type="submit">Выйти</button>
+   </form>
    <div class="sidebar-bottom">
     <a href="/api/v1/backup">
      Скачать резервную копию
@@ -46,9 +41,6 @@
      <h1 id="title">
       Сервисы и скрипты
      </h1>
-     <p class="muted">
-      Запуски, находки и ответы жюри
-     </p>
     </div>
     <label>
      Окно статистики
@@ -73,8 +65,16 @@
    </header>
    <div hidden="" id="notice" role="status">
    </div>
+   <div class="toolbar counter-heading">
+    <h2>За все время</h2>
+    <span class="muted" id="counter-since"></span>
+   </div>
    <section class="metrics" id="totals">
    </section>
+   <details class="panel cumulative-details">
+    <summary>Подробная статистика и внешние источники</summary>
+    <div id="counter-details"></div>
+   </details>
    <section class="tab" id="scripts">
     <div class="toolbar">
      <h2>
@@ -133,6 +133,7 @@
       </button>
      </div>
      <div class="filters">
+      <details class="column-picker"><summary>Столбцы</summary><div id="flag-columns"></div></details>
       <select id="flag-status">
        <option value="">
         Все статусы
@@ -154,6 +155,9 @@
        <option value="">
         Все сервисы
        </option>
+      </select>
+      <select aria-label="Скрипт первого источника" id="flag-script">
+       <option value="">Все скрипты</option>
       </select>
       <input id="flag-search" placeholder="Флаг или ответ жюри"/>
       <button id="flag-find">
@@ -179,6 +183,7 @@
      <h2>
       Сдача флагов
      </h2>
+     <label class="inline"><input type="checkbox" name="submission_enabled">Сдавать флаги жюри</label>
      <p class="muted">
       Очередь общая для серверных скриптов и внешних клиентов. Неизвестный ответ или сбой оставляет флаг в очереди до истечения срока.
      </p>
@@ -186,9 +191,6 @@
       <label>
        Протокол
        <select id="protocol" name="protocol">
-        <option value="disabled">
-         Сдача приостановлена
-        </option>
         <option value="ructf_tcp">
          RuCTF TCP
         </option>
@@ -217,6 +219,10 @@
       <label>
        Срок ожидания в очереди, с
        <input min="1" name="flag_lifetime" required="" type="number"/>
+      </label>
+      <label>
+       Одновременных целей
+       <input min="1" max="16" name="runner_concurrency" value="16" required type="number">
       </label>
      </div>
      <label>
@@ -254,6 +260,7 @@
   </main>
   <dialog id="service-dialog">
    <form id="service-form">
+    <p class="muted" id="service-metadata"></p>
     <div class="toolbar">
      <h2>
       Настройки сервиса
@@ -268,8 +275,8 @@
      <input maxlength="120" name="name" placeholder="Например, Notes" required=""/>
     </label>
     <label>
-     Цели, по одной host:port на строке
-     <textarea name="targets" placeholder="10.10.1.1:8080
+     Цели, по одной на строке. Имя команды можно указать перед |
+     <textarea name="targets" placeholder="Команда А | 10.10.1.1:8080
 10.10.2.1:8080
 [fd00::1]:8080" required="" rows="7"></textarea>
     </label>
@@ -299,10 +306,12 @@
   </dialog>
   <dialog id="script-dialog">
    <form id="script-form">
+    <p class="muted" id="script-metadata"></p>
     <div class="toolbar">
      <h2>
       Python-скрипт
      </h2>
+     <button type="button" class="toggle" id="editor-toggle" title="Запуск или остановка">▶</button>
      <button class="close" type="button">
       Закрыть
      </button>
@@ -319,7 +328,7 @@
     </label>
     <label>
      Код
-     <textarea name="code" required="" rows="15" spellcheck="false"></textarea>
+     <div class="code-editor"><pre id="code-lines" aria-hidden="true">1</pre><textarea id="script-code" name="code" required rows="18" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off"></textarea></div>
     </label>
     <p class="muted">
      Аргументы sys.argv[1] = host, sys.argv[2] = port. Окружение FARM_TARGET, FARM_HOST, FARM_PORT, FARM_FLAG_REGEX. Печатай флаги в stdout.
@@ -343,9 +352,12 @@
       </label>
      </div>
     </details>
-    <button class="primary">
-     Сохранить скрипт
-    </button>
+    <div class="actions">
+     <button class="primary" id="editor-save">Сохранить</button>
+     <button type="button" id="editor-validate">Проверить формат</button>
+    </div>
+    <p class="muted" id="editor-status" role="status"></p>
+    <details id="editor-result" hidden><summary id="editor-result-title">Последний результат</summary><pre id="editor-output"></pre></details>
     <p class="form-error" role="alert">
     </p>
    </form>

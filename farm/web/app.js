@@ -8,6 +8,7 @@ const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({
     "'": '&#39;'
 } [char]));
 const date = value => value ? new Date(value * 1000).toLocaleString('ru-RU') : '';
+const ago = value => value ? `<time title="${escapeHTML(date(value))}">${Math.max(0, Math.floor(Date.now() / 1000 - value))} с назад</time>` : 'Еще не запускался';
 const badge = value => `<span class="badge ${escapeHTML(value)}">${escapeHTML(value)}</span>`;
 let services = [],
     scripts = [],
@@ -81,6 +82,30 @@ function fillForm(form, data) {
     if (error) error.textContent = '';
 }
 
+const flagColumnDefinitions = {
+    flag: {label: 'Флаг', render: row => escapeHTML(row.flag)},
+    team: {label: 'Команда', render: row => escapeHTML(row.team_name || row.target)},
+    service: {label: 'Сервис', render: row => escapeHTML(row.service_name)},
+    script: {label: 'Скрипт', render: row => escapeHTML(row.script_name)},
+    target: {label: 'IP:порт', render: row => escapeHTML(row.target)},
+    status: {label: 'Статус', render: row => badge(row.status)},
+    response: {label: 'Ответ жюри', render: row => escapeHTML(row.response)},
+    attempts: {label: 'Попытки', render: row => String(row.attempts)},
+    time: {label: 'Получен', render: row => ago(row.created)}
+};
+let flagColumns = ['flag', 'team', 'service', 'script', 'status', 'response'];
+try {
+    const saved = JSON.parse(localStorage.getItem('farm.flagColumns'));
+    if (Array.isArray(saved)) flagColumns = ['flag', ...saved.filter(key => key !== 'flag' && flagColumnDefinitions[key])];
+} catch (error) { /* Default columns also work with browser storage disabled. */ }
+$('#flag-columns').innerHTML = Object.entries(flagColumnDefinitions).map(([key, column]) =>
+    `<label class="inline"><input type="checkbox" data-flag-column="${key}" ${flagColumns.includes(key) ? 'checked' : ''} ${key === 'flag' ? 'disabled' : ''}>${column.label}</label>`).join('');
+$('#flag-columns').onchange = () => {
+    flagColumns = [...document.querySelectorAll('[data-flag-column]:checked')].map(input => input.dataset.flagColumn);
+    try { localStorage.setItem('farm.flagColumns', JSON.stringify(flagColumns)); } catch (error) { /* Optional preference storage. */ }
+    refreshFlags().catch(notice);
+};
+
 function choices(select, items, all) {
     const value = select.value;
     const labels = items.map(item => item.service_name ? item.service_name + ' / ' + item.name : item.name);
@@ -110,23 +135,51 @@ function sumFor(scriptId, serviceId) {
         });
 }
 
+function lifetimeFor(kind, id) {
+    const key = kind === 'scripts' ? 'script_id' : 'service_id';
+    return (statistics[kind] || []).find(row => row[key] === id) || {
+        found: 0, fresh: 0, submitted: 0, accepted: 0, duplicates: 0,
+        rejected: 0, queued: 0, skipped: 0, attempts: 0
+    };
+}
+
+function acceptedCounter(counter, attribute, id) {
+    return `<button class="accepted-count" ${attribute}="${id}" title="Подробная статистика"><strong>${counter.accepted}</strong><span>принято</span></button>`;
+}
+
+function toggleButton(script) {
+    const stopping = script.running && !script.enabled;
+    const stop = script.enabled || stopping;
+    return `<button class="toggle ${stop ? 'stop' : 'start'}" data-${stop ? 'stop' : 'start'}="${script.id}" title="${stop ? 'Остановить' : 'Запустить'}" ${stopping ? 'disabled' : ''}>${stop ? '■' : '▶'}</button>`;
+}
+
+function lastRun(script) {
+    const last = (statistics.last_runs || []).find(row => row.script_id === script.id);
+    if (!last) return 'Еще не запускался';
+    const statuses = last.statuses.split(',');
+    let status = statuses.length === 1 ? statuses[0] : 'PARTIAL';
+    if (script.running) status = 'RUNNING';
+    return `${ago(last.started)} · ${last.found} флаг. ${badge(status)}`;
+}
+
 function renderServices() {
     const expandedServices = new Set([...document.querySelectorAll('#services details[open]')].map(item => item.dataset.service));
     const existingScriptLists = new Set([...document.querySelectorAll('#services details[data-scripts]')].map(item => item.dataset.service));
     choices($('#history-service'), services, 'Все сервисы');
     choices($('#flag-service'), services, 'Все сервисы');
     choices($('#history-script'), scripts, 'Все скрипты');
+    choices($('#flag-script'), scripts, 'Все скрипты');
     $('#services').innerHTML = services.length ? services.map(service => {
-        const stats = sumFor(null, service.id);
+        const lifetime = lifetimeFor('services', service.id);
         const members = scripts.filter(script => script.service_id === service.id);
         const listKey = 'scripts-' + service.id;
         const listOpen = expandedServices.has(listKey) || (!existingScriptLists.has(listKey) && service.id === services[0].id);
-        return `<article class="service"><header><div><h3>${escapeHTML(service.name)}</h3><div class="script-meta">${service.targets.length} целей · период ${service.period} с · таймаут ${service.timeout} с · ${stats.fresh} новых / ${stats.duplicates} повторных</div></div><div class="actions"><button data-service-edit="${service.id}">Настройки</button><button data-service-history="${service.id}">История</button><button data-service-start="${service.id}" class="start" title="Запустить все скрипты сервиса">▶ Все</button><button data-service-stop="${service.id}" class="stop" title="Остановить все скрипты сервиса">■ Все</button><button data-add-script="${service.id}" class="primary">+ Скрипт</button></div></header>
-        <details data-service="${service.id}" ${expandedServices.has(String(service.id)) ? 'open' : ''}><summary>Цели и формат флага</summary><pre>${escapeHTML(service.targets.join('\n'))}</pre><pre>${escapeHTML(service.flag_regex)}</pre></details>
-        <details data-scripts data-service="${listKey}" ${listOpen ? 'open' : ''}><summary>Скрипты (${members.length}) · включено ${members.filter(script => script.enabled).length}</summary>
+        const groupStop = members.some(script => script.enabled || script.running);
+        return `<article class="service"><header><div><h3>${escapeHTML(service.name)}</h3>${acceptedCounter(lifetime, 'data-service-stats', service.id)}</div><div class="actions"><button data-service-edit="${service.id}">Настройки</button><button data-service-history="${service.id}">История</button><button data-service-${groupStop ? 'stop' : 'start'}="${service.id}" class="toggle ${groupStop ? 'stop' : 'start'}" title="${groupStop ? 'Остановить все скрипты сервиса' : 'Запустить все скрипты сервиса'}">${groupStop ? '■' : '▶'}</button><button data-add-script="${service.id}" class="primary">+ Скрипт</button></div></header>
+        <details data-scripts data-service="${listKey}" ${listOpen ? 'open' : ''}><summary>Скрипты (${members.length})</summary>
         ${members.length ? members.map(script=>{
-            const stat = sumFor(script.id);
-            return `<div class="script"><div><div class="script-title">${escapeHTML(script.name)} ${badge(script.running ? 'RUNNING' : script.enabled ? 'SCHEDULED' : 'STOPPED')}</div><div class="script-meta">За выбранное время ${stat.fresh} новых · ${stat.duplicates} повторных · период ${script.period || service.period} с · таймаут ${script.timeout || service.timeout} с<br>Создан ${date(script.created)} · изменен ${date(script.updated)}${script.enabled ? ' · следующий обход ' + date(script.next_run) : ''}</div></div><div class="actions"><button class="start" data-start="${script.id}" title="Включить периодические запуски">▶</button><button class="stop" data-stop="${script.id}" title="Остановить процессы и расписание">■</button><button data-history="${script.id}">История</button><button data-edit-script="${script.id}">Код и настройки</button></div></div>`;
+            const lifetime = lifetimeFor('scripts', script.id);
+            return `<div class="script"><div><div class="script-title">${escapeHTML(script.name)}</div><div class="script-meta">${lastRun(script)}</div></div>${acceptedCounter(lifetime, 'data-script-stats', script.id)}<div class="actions">${toggleButton(script)}<button data-history="${script.id}">История</button><button data-edit-script="${script.id}">Настройки</button></div></div>`;
         }).join('') : '<p class="muted">Добавь Python-файл или вставь код для этого сервиса.</p>'}</details></article>`;
     }).join('') : '<div class="panel empty">Добавь сервис, укажи его цели и формат флага, затем загрузи скрипт.</div>';
 }
@@ -139,7 +192,7 @@ async function refreshRuns() {
         only_flags: $('#only-flags').checked ? '1' : '0'
     });
     const data = await api('runs?' + query);
-    $('#runs').innerHTML = table(['Начало', 'Скрипт', 'Цель', 'Результат', 'Флаги', ''], data.items.map(row => `<tr><td>${date(row.started)}</td><td>${escapeHTML(row.script_name)}</td><td class="code">${escapeHTML(row.target)}</td><td>${badge(row.status)}<br>${row.finished ? (row.finished-row.started).toFixed(2)+' с' : 'выполняется'}</td><td>${row.found} найдено<br><span class="muted">${row.fresh} новых</span></td><td><button data-run="${row.id}">Детали</button></td></tr>`));
+    $('#runs').innerHTML = table(['Запуск', 'Скрипт', 'Источник', 'Результат', 'Флаги', ''], data.items.map(row => `<tr><td>${ago(row.started)}</td><td>${escapeHTML(row.script_name)}</td><td title="${escapeHTML(row.target)}">${escapeHTML(row.team_name || row.target)}<br><span class="muted">${escapeHTML(row.service_name)}</span></td><td>${badge(row.status)}</td><td title="${row.fresh} новых для фермы">${row.found}</td><td><button data-run="${row.id}">Детали</button></td></tr>`));
     $('#runs-page').textContent = `${Math.min(runOffset+1,data.total)}-${Math.min(runOffset+30,data.total)} из ${data.total}`;
     $('#runs-prev').disabled = runOffset === 0;
     $('#runs-next').disabled = runOffset + 30 >= data.total;
@@ -150,10 +203,12 @@ async function refreshFlags() {
         limit: 30,
         status: $('#flag-status').value,
         service_id: $('#flag-service').value,
+        script_id: $('#flag-script').value,
         q: $('#flag-search').value
     });
     const data = await api('flags?' + query);
-    $('#flag-list').innerHTML = table(['Флаг', 'Первый источник', 'Статус', 'Ответ жюри', ''], data.items.map(row => `<tr><td class="code">${escapeHTML(row.flag)}<br><span class="muted">${date(row.created)}</span></td><td>${escapeHTML(row.script_name)}<br><span class="muted">${escapeHTML(row.target)}</span></td><td>${badge(row.status)}<br>${row.attempts} попыток</td><td>${escapeHTML(row.response)}</td><td><button data-flag="${escapeHTML(row.flag)}">История</button></td></tr>`));
+    $('#flag-list').innerHTML = table([...flagColumns.map(key => flagColumnDefinitions[key].label), ''], data.items.map(row =>
+        `<tr>${flagColumns.map(key => `<td class="${key === 'flag' ? 'code' : ''}">${flagColumnDefinitions[key].render(row)}</td>`).join('')}<td><button data-flag="${escapeHTML(row.flag)}">История</button></td></tr>`));
     $('#flags-page').textContent = `${Math.min(flagOffset+1,data.total)}-${Math.min(flagOffset+30,data.total)} из ${data.total}`;
     $('#flags-prev').disabled = flagOffset === 0;
     $('#flags-next').disabled = flagOffset + 30 >= data.total;
@@ -162,7 +217,7 @@ async function refresh() {
     if (refreshing) return;
     refreshing = true;
     try {
-        [services, scripts, statistics] = await Promise.all([api('services'), api('scripts'), api('stats?window=' + $('#window').value)]);
+        [services, scripts, statistics] = await Promise.all([api('services'), api('scripts?include_code=0'), api('stats?window=' + $('#window').value)]);
         const total = (statistics.groups || []).reduce((a, r) => ({
             fresh: a.fresh + r.fresh,
             duplicates: a.duplicates + r.duplicates
@@ -170,15 +225,29 @@ async function refresh() {
             fresh: 0,
             duplicates: 0
         });
-        const queue = Object.fromEntries(statistics.queue.map(row => [row.status, row.count]));
+        const lifetime = statistics.lifetime;
         $('#totals').innerHTML = [
-            ['Новых за период', total.fresh],
-            ['Повторов за период', total.duplicates],
-            ['Ожидают сдачи', queue.QUEUED || 0],
-            ['Принято жюри всего', queue.ACCEPTED || 0]
+            ['Новых флагов всего', lifetime.unique_flags],
+            ['Передано на сдачу', lifetime.submitted],
+            ['Принято жюри', lifetime.accepted],
+            ['Ожидают сдачи', lifetime.queued]
         ].map(([label, value]) => `<div class="metric"><span>${label}</span><strong>${value}</strong></div>`).join('');
+        $('#counter-since').textContent = lifetime.since ? 'С ' + date(lifetime.since) : 'Ожидание первой находки';
+        $('#counter-details').innerHTML = table(['Показатель', 'Значение'], [
+            ['Обнаружений с учетом повторов', lifetime.found],
+            ['Локальных повторов', lifetime.duplicates],
+            ['Отклонено жюри', lifetime.rejected],
+            ['Исключено по сроку ожидания', lifetime.skipped],
+            ['Попыток сдачи с учетом повторов', lifetime.attempts],
+            ['Новых за выбранное время', total.fresh],
+            ['Повторов за выбранное время', total.duplicates]
+        ].map(([label, value]) => `<tr><td>${label}</td><td>${value}</td></tr>`)) +
+        '<p class="muted">Передано на сдачу означает уникальные флаги с записанной попыткой адаптера. Принято жюри считается по подтвержденному вердикту ACCEPTED. Новые флаги и их вердикты относятся к первому источнику, повторы сохраняются у каждого обнаружившего скрипта.</p>' +
+        '<h3>Внешние источники за все время</h3>' + table(['Источник', 'Новых', 'На сдачу', 'Принято', 'Отклонено'],
+            (statistics.external || []).map(row => `<tr><td>${escapeHTML(row.script_name)}</td><td>${row.unique_flags}</td><td>${row.submitted}</td><td>${row.accepted}</td><td>${row.rejected}</td></tr>`));
         $('#heartbeat').textContent = 'Планировщик · ' + (Date.now() / 1000 - statistics.heartbeat < 10 ? 'работает' : 'нет сигнала');
         renderServices();
+        await updateEditor();
         if (currentTab === 'scripts') await refreshRuns();
         if (currentTab === 'flags') await refreshFlags();
         $('#events').innerHTML = statistics.events.map(event => `<p>${date(event.created)} · ${escapeHTML(event.message)}</p>`).join('') || '<p>Ошибок фоновых задач пока нет.</p>';
@@ -193,33 +262,122 @@ async function loadSettings() {
     const config = await api('settings');
     config.config = JSON.stringify(config.config, null, 2);
     config.custom_code ||= customExample;
+    if (config.protocol === 'disabled') config.protocol = 'ructf_tcp';
     fillForm($('#settings-form'), config);
+    $('#settings-form').elements.submission_enabled.checked = config.submission_enabled;
 }
 
 function showService(id) {
     const service = services.find(item => item.id === id);
     fillForm($('#service-form'), service ? {
         ...service,
-        targets: service.targets.join('\n')
+        targets: service.targets.map(target => service.target_names[target] ? service.target_names[target] + ' | ' + target : target).join('\n')
     } : {
         period: 120,
         timeout: 15,
         flag_regex: '[A-Z0-9]{31}='
     });
     $('#service-dialog').showModal();
+    $('#service-metadata').textContent = service ? `${service.targets.length} целей · создан ${date(service.created)} · изменен ${date(service.updated)}` : '';
 }
 
-function showScript(serviceId, id) {
-    fillForm($('#script-form'), scripts.find(item => item.id === id) || {
+async function showScript(serviceId, id) {
+    const script = id ? await api('scripts/' + id) : null;
+    fillForm($('#script-form'), script || {
         service_id: serviceId,
         code: 'import os\nimport sys\n\nhost = sys.argv[1]\nport = int(sys.argv[2])\nflag_regex = os.environ["FARM_FLAG_REGEX"]\n\n# Получи ответ CTF-сервиса и напечатай флаги\n'
     });
     $('#script-dialog').showModal();
+    $('#editor-status').textContent = '';
+    $('#editor-result').hidden = true;
+    delete $('#editor-result').dataset.run;
+    updateCodeLines();
+    await updateEditor();
+    $('#script-metadata').textContent = script ? `Создан ${date(script.created)} · изменен ${date(script.updated)} · период сервиса ${script.group_period} с · таймаут сервиса ${script.group_timeout} с` : '';
 }
+
+function updateCodeLines() {
+    const editor = $('#script-code');
+    $('#code-lines').textContent = Array.from({length: editor.value.split('\n').length}, (_, index) => index + 1).join('\n');
+    $('#code-lines').scrollTop = editor.scrollTop;
+}
+
+async function updateEditor() {
+    if (!$('#script-dialog').open) return;
+    const id = Number($('#script-form').elements.id.value);
+    const script = scripts.find(item => item.id === id);
+    const busy = script && (script.enabled || script.running);
+    $('#script-code').readOnly = Boolean(busy);
+    $('#script-file').disabled = Boolean(busy);
+    $('#editor-save').disabled = Boolean(busy);
+    $('#editor-toggle').textContent = busy ? '■' : '▶';
+    $('#editor-toggle').className = 'toggle ' + (busy ? 'stop' : 'start');
+    const last = (statistics.last_runs || []).find(row => row.script_id === id);
+    const version = last ? `${last.id}:${last.finished}:${last.statuses}` : '';
+    if (last && $('#editor-result').dataset.run !== version) {
+        const run = await api('runs/' + last.id);
+        $('#editor-result').dataset.run = version;
+        $('#editor-result').hidden = false;
+        $('#editor-result-title').textContent = `${run.status} · ${run.found} флаг. · ${run.team_name || run.target}`;
+        $('#editor-output').textContent = run.output || 'Вывода пока нет';
+        $('#editor-result').open = !['OK', 'RUNNING', 'STOPPED'].includes(run.status);
+    }
+}
+
+async function saveEditor() {
+    const form = $('#script-form');
+    if (!form.reportValidity()) throw new Error('Заполни название и код');
+    const data = Object.fromEntries(new FormData(form));
+    const id = data.id;
+    delete data.id;
+    const result = await api('scripts' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', data);
+    form.elements.id.value = result.id;
+    $('#editor-status').textContent = result.warnings.length ? result.warnings.join(' ') : 'Сохранено';
+    return result.id;
+}
+
+$('#editor-toggle').onclick = async () => {
+    try {
+        const id = Number($('#script-form').elements.id.value);
+        const script = scripts.find(item => item.id === id);
+        if (script && (script.enabled || script.running)) {
+            await api(`scripts/${id}/stop`, 'POST');
+        } else {
+            const saved = await saveEditor();
+            await api(`scripts/${saved}/start`, 'POST');
+        }
+        await refresh();
+    } catch (error) { $('#script-form .form-error').textContent = error.message; }
+};
+$('#editor-validate').onclick = async () => {
+    try {
+        const result = await api('scripts/validate', 'POST', {code: $('#script-code').value});
+        $('#script-form .form-error').textContent = '';
+        $('#editor-status').textContent = result.warnings.join(' ') || 'Синтаксис и формат аргументов проверены. Выполнение проверяется при запуске.';
+    } catch (error) { $('#script-form .form-error').textContent = error.message; }
+};
+$('#script-code').oninput = updateCodeLines;
+$('#script-code').onscroll = () => { $('#code-lines').scrollTop = $('#script-code').scrollTop; };
+$('#script-code').onkeydown = event => {
+    const editor = event.target;
+    if (editor.readOnly) return;
+    if (event.key === 'Tab') {
+        event.preventDefault();
+        editor.setRangeText('    ', editor.selectionStart, editor.selectionEnd, 'end');
+        updateCodeLines();
+    }
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        const prefix = editor.value.slice(0, editor.selectionStart).split('\n').pop();
+        const indent = prefix.match(/^[ \t]*/)[0] + (prefix.trimEnd().endsWith(':') ? '    ' : '');
+        editor.setRangeText('\n' + indent, editor.selectionStart, editor.selectionEnd, 'end');
+        updateCodeLines();
+    }
+};
 async function runDetails(id) {
     const row = await api('runs/' + id);
     $('#detail-title').textContent = `${row.script_name} · ${row.target}`;
-    $('#detail-content').innerHTML = `<p>${date(row.started)} · ${badge(row.status)} · exit ${escapeHTML(row.exit_code)}</p><h3>Найденные флаги</h3>${table(['Флаг','Находка','Сдача'],row.flags.map(flag=>`<tr><td class="code"><button class="link" data-flag="${escapeHTML(flag.flag)}">${escapeHTML(flag.flag)}</button></td><td>${flag.duplicate?'Повторная':'Новая'}</td><td>${badge(flag.status)} ${escapeHTML(flag.response)}</td></tr>`))}<details open><summary>Вывод stdout и stderr</summary><pre>${escapeHTML(row.output || 'Вывода пока нет')}</pre></details>`;
+    $('#detail-content').innerHTML = `<p>${ago(row.started)} · ${badge(row.status)} · exit ${escapeHTML(row.exit_code)}</p><h3>Найденные флаги</h3>${table(['Флаг','Находка','Сдача'],row.flags.map(flag=>`<tr><td class="code"><button class="link" data-flag="${escapeHTML(flag.flag)}">${escapeHTML(flag.flag)}</button></td><td>${flag.duplicate?'Повторная':'Новая'}</td><td>${badge(flag.status)} ${escapeHTML(flag.response)}</td></tr>`))}<details open><summary>Вывод stdout и stderr</summary><pre>${escapeHTML(row.output || 'Вывода пока нет')}</pre></details>`;
     if (!$('#detail-dialog').open) $('#detail-dialog').showModal();
 }
 async function flagDetails(flag) {
@@ -229,6 +387,21 @@ async function flagDetails(flag) {
     $('#detail-title').textContent = flag;
     $('#detail-content').innerHTML = `<h3>Находки и локальные дубли</h3>${table(['Время','Скрипт','Цель','Результат'],row.discoveries.map(item=>`<tr><td>${date(item.created)}</td><td>${escapeHTML(item.script_name)}</td><td>${escapeHTML(item.target)}</td><td>${item.duplicate?'Дубль, повторно в очередь не добавлен':'Новый'}</td></tr>`))}<h3>Попытки сдачи жюри</h3>${table(['Время','Вердикт','Ответ'],row.attempts.map(item=>`<tr><td>${date(item.created)}</td><td>${badge(item.status)}</td><td>${escapeHTML(item.response)}</td></tr>`))}`;
     if (!$('#detail-dialog').open) $('#detail-dialog').showModal();
+}
+
+function showCounters(kind, id) {
+    const counter = lifetimeFor(kind, id);
+    const source = (kind === 'scripts' ? scripts : services).find(item => item.id === id);
+    $('#detail-title').textContent = source.name + ' · за все время';
+    $('#detail-content').innerHTML = table(['Показатель', 'Количество'], [
+        ['Обнаружений', counter.found], ['Новых флагов', counter.fresh],
+        ['Передано на сдачу', counter.submitted], ['Принято жюри', counter.accepted],
+        ['Отклонено', counter.rejected], ['В очереди', counter.queued],
+        ['Исключено по сроку ожидания', counter.skipped],
+        ['Локальных повторов', counter.duplicates], ['Попыток сдачи', counter.attempts]
+    ].map(([label, value]) => `<tr><td>${label}</td><td>${value}</td></tr>`)) +
+    '<p class="muted">Флаги и вердикты относятся к первому источнику. Другие обнаружения учитываются как повторы. Счетчики сохраняются после остановки, переименования и перезапуска.</p>';
+    $('#detail-dialog').showModal();
 }
 document.addEventListener('click', async event => {
     const button = event.target.closest('button');
@@ -248,8 +421,8 @@ document.addEventListener('click', async event => {
             await refresh();
         }
         if (data.serviceEdit) showService(+data.serviceEdit);
-        if (data.addScript) showScript(+data.addScript);
-        if (data.editScript) showScript(null, +data.editScript);
+        if (data.addScript) await showScript(+data.addScript);
+        if (data.editScript) await showScript(null, +data.editScript);
         if (data.start || data.stop) {
             await api(`scripts/${data.start || data.stop}/${data.start?'start':'stop'}`, 'POST');
             await refresh();
@@ -270,6 +443,8 @@ document.addEventListener('click', async event => {
         }
         if (data.run) await runDetails(data.run);
         if (data.flag) await flagDetails(data.flag);
+        if (data.scriptStats) showCounters('scripts', +data.scriptStats);
+        if (data.serviceStats) showCounters('services', +data.serviceStats);
     } catch (error) {
         notice(error);
     }
@@ -279,9 +454,10 @@ $('#script-file').onchange = async event => {
     const file = event.target.files[0];
     if (!file) return;
     $('#script-form').elements.code.value = await file.text();
+    updateCodeLines();
     if (!$('#script-form').elements.name.value) $('#script-form').elements.name.value = file.name;
 };
-for (const kind of ['service', 'script']) {
+for (const kind of ['service']) {
     $(`#${kind}-form`).onsubmit = async event => {
         event.preventDefault();
         const form = event.target,
@@ -297,11 +473,17 @@ for (const kind of ['service', 'script']) {
         }
     };
 }
+$('#script-form').onsubmit = async event => {
+    event.preventDefault();
+    try { await saveEditor(); await refresh(); }
+    catch (error) { event.target.querySelector('.form-error').textContent = error.message; }
+};
 $('#settings-form').onsubmit = async event => {
     event.preventDefault();
     try {
         const data = Object.fromEntries(new FormData(event.target));
         data.config = JSON.parse(data.config);
+        data.submission_enabled = event.target.elements.submission_enabled.checked;
         await api('settings', 'PUT', data);
         $('#settings-result').textContent = 'Настройки сохранены';
     } catch (error) {
@@ -332,7 +514,7 @@ for (const id of ['history-service', 'history-script', 'only-flags']) $('#' + id
     runOffset = 0;
     refreshRuns().catch(notice);
 };
-for (const id of ['flag-status', 'flag-service']) $('#' + id).onchange = () => {
+for (const id of ['flag-status', 'flag-service', 'flag-script']) $('#' + id).onchange = () => {
     flagOffset = 0;
     refreshFlags().catch(notice);
 };

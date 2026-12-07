@@ -1,13 +1,13 @@
-import concurrent.futures
+import asyncio
 import json
 import logging
 import os
 import signal
-import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import regex
@@ -22,7 +22,11 @@ MAX_MATCHES = 10000
 
 def settings():
     rows = store.rows('SELECT value FROM settings WHERE id=1')
-    return json.loads(rows[0]['value']) if rows else dict(store.DEFAULTS)
+    if not rows:
+        return dict(store.DEFAULTS)
+    saved = json.loads(rows[0]['value'])
+    return {**store.DEFAULTS, **saved,
+            'submission_enabled': saved.get('submission_enabled', saved['protocol'] != 'disabled')}
 
 
 def kill_group(process):
@@ -32,154 +36,190 @@ def kill_group(process):
         pass
 
 
+def record_finish(run_id, status, output, exit_code):
+    with store.connect() as db:
+        db.execute('UPDATE runs SET finished=?,status=?,output=?,exit_code=? WHERE id=?',
+                   (time.time(), status, output, exit_code, run_id))
+
+
 class Engine:
     def __init__(self):
         self.lock = threading.RLock()
         self.active = set()
         self.processes = {}
-        self.pending = set()
-        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=16)
-        self.process_slots = threading.BoundedSemaphore(8)
+        self.generations = {}
+        self.condition = asyncio.Condition()
+        self.running_targets = 0
+        self.target_limit = 16
         self.last_submit = 0
         self.submitting = False
         self.heartbeat = 0
 
     def start(self):
-        threading.Thread(target=self.loop, daemon=True, name='farm-scheduler').start()
+        threading.Thread(target=lambda: asyncio.run(self.loop()), daemon=True, name='farm-scheduler').start()
 
     def stop_script(self, script_id):
         with self.lock:
-            self.pending.discard(script_id)
+            self.generations[script_id] = self.generations.get(script_id, 0) + 1
             for (sid, _), process in list(self.processes.items()):
                 if sid == script_id:
                     kill_group(process)
 
-    def loop(self):
+    def canceled(self, script):
+        with self.lock:
+            return self.generations.get(script['id'], 0) != script['_generation']
+
+    async def loop(self):
+        tasks = set()
         while True:
             try:
                 self.heartbeat = time.time()
-                with self.lock:
-                    scripts = store.rows('''SELECT s.*,g.targets,g.flag_regex AS group_regex,
-                        g.period AS group_period,g.timeout AS group_timeout FROM scripts s
-                        JOIN services g ON s.service_id=g.id WHERE s.enabled=1''')
-                    for script in scripts:
-                        sid = script['id']
-                        if sid in self.active or (script['next_run'] > time.time() and sid not in self.pending):
+                config = await asyncio.to_thread(settings)
+                async with self.condition:
+                    self.target_limit = config.get('runner_concurrency', 16)
+                    self.condition.notify_all()
+                scripts = await asyncio.to_thread(store.rows, '''SELECT s.*,g.targets,g.target_names,
+                    g.flag_regex AS group_regex,g.period AS group_period,g.timeout AS group_timeout
+                    FROM scripts s JOIN services g ON s.service_id=g.id WHERE s.enabled=1''')
+                for script in scripts:
+                    sid = script['id']
+                    with self.lock:
+                        if sid in self.active or script['next_run'] > time.time() or len(self.active) >= 16:
                             continue
-                        if len(self.active) >= 16:
-                            break
-                        self.pending.discard(sid)
                         self.active.add(sid)
-                        with store.connect() as db:
-                            db.execute('UPDATE scripts SET next_run=? WHERE id=?',
-                                       (time.time() + (script['period'] or script['group_period']), sid))
-                        self.pool.submit(self.run_batch, script)
-                config = settings()
+                        script['_generation'] = self.generations.get(sid, 0)
+                    task = asyncio.create_task(self.run_batch(script))
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
                 if not self.submitting and time.time() - self.last_submit >= config['submit_period']:
                     self.last_submit = time.time()
                     self.submitting = True
                     threading.Thread(target=self.submit, args=(config,), daemon=True).start()
             except Exception:
                 logging.exception('Scheduler recovered after an error')
-            time.sleep(.5)
+            await asyncio.sleep(.25)
 
-    def run_batch(self, script):
+    async def run_batch(self, script):
         try:
+            def schedule_next():
+                with store.connect() as db:
+                    db.execute('UPDATE scripts SET next_run=? WHERE id=?',
+                               (time.time() + (script['period'] or script['group_period']), script['id']))
+            await asyncio.to_thread(schedule_next)
             with tempfile.TemporaryDirectory(prefix='farm-') as directory:
                 path = Path(directory) / 'script.py'
                 path.write_text(script['code'], encoding='utf-8')
-                # Per-script targets use a bounded pool. Total processes are also capped below.
-                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                    list(pool.map(lambda target: self.run_target(script, target, path), json.loads(script['targets'])))
+                batch_id = uuid.uuid4().hex
+                await asyncio.gather(*(self.run_target(script, target, path, batch_id)
+                                       for target in json.loads(script['targets'])))
         except Exception as error:
-            store.event(f"Script {script['id']} failed: {error}")
+            await asyncio.to_thread(store.event, f"Script {script['id']} failed: {error}")
             logging.exception('Batch failed')
         finally:
             with self.lock:
                 self.active.discard(script['id'])
 
-    def run_target(self, script, target, path):
-        with self.process_slots:
-            self.run_target_process(script, target, path)
+    async def run_target(self, script, target, path, batch_id):
+        async with self.condition:
+            await self.condition.wait_for(lambda: self.running_targets < self.target_limit)
+            self.running_targets += 1
+        try:
+            if not self.canceled(script):
+                await self.run_target_process(script, target, path, batch_id)
+        except Exception as error:
+            logging.exception('Target failed')
+            await asyncio.to_thread(store.event, f"Target {target} for script {script['id']}: {error}")
+        finally:
+            async with self.condition:
+                self.running_targets -= 1
+                self.condition.notify_all()
 
-    def run_target_process(self, script, target, path):
-        with self.lock:
-            enabled = store.rows('SELECT enabled FROM scripts WHERE id=?', (script['id'],))
-            if not enabled or not enabled[0]['enabled']:
-                return
+    async def run_target_process(self, script, target, path, batch_id):
+        enabled = await asyncio.to_thread(store.rows, 'SELECT enabled FROM scripts WHERE id=?', (script['id'],))
+        if self.canceled(script) or not enabled or not enabled[0]['enabled']:
+            return
+        def create_run():
             with store.connect() as db:
-                run_id = db.execute('''INSERT INTO runs
-                    (script_id,service_id,script_name,target,started,status) VALUES (?,?,?,?,?,'RUNNING')''',
-                    (script['id'], script['service_id'], script['name'], target, time.time())).lastrowid
-            host, port = split_target(target)
-            pattern = script['flag_regex'] or script['group_regex']
-            environment = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LANG': 'C.UTF-8',
-                           'PYTHONUNBUFFERED': '1', 'FARM_TARGET': target, 'FARM_HOST': host,
-                           'FARM_PORT': str(port), 'FARM_FLAG_REGEX': pattern,
-                           'FARM_SERVICE_ID': str(script['service_id']), 'FARM_SCRIPT_ID': str(script['id'])}
-            try:
-                process = subprocess.Popen([sys.executable, str(ROOT / 'farm/child.py'), str(path), host, str(port)],
-                    cwd=path.parent, env=environment, start_new_session=True,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                self.processes[script['id'], run_id] = process
-            except Exception as error:
+                return db.execute('''INSERT INTO runs
+                    (script_id,service_id,script_name,target,started,status,batch_id)
+                    VALUES (?,?,?,?,?,'RUNNING',?)''',
+                    (script['id'], script['service_id'], script['name'], target, time.time(), batch_id)).lastrowid
+        run_id = await asyncio.to_thread(create_run)
+        team_name = json.loads(script['target_names']).get(target, '')
+        if team_name:
+            def label_run():
                 with store.connect() as db:
-                    db.execute("UPDATE runs SET finished=?,status='ERROR',output=? WHERE id=?",
-                               (time.time(), str(error), run_id))
-                return
+                    db.execute('UPDATE runs SET team_name=? WHERE id=?', (team_name, run_id))
+            await asyncio.to_thread(label_run)
+        host, port = split_target(target)
+        pattern = script['flag_regex'] or script['group_regex']
+        environment = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LANG': 'C.UTF-8',
+                       'PYTHONUNBUFFERED': '1', 'FARM_TARGET': target, 'FARM_HOST': host,
+                       'FARM_PORT': str(port), 'FARM_FLAG_REGEX': pattern,
+                       'FARM_SERVICE_ID': str(script['service_id']), 'FARM_SCRIPT_ID': str(script['id'])}
+        try:
+            process = await asyncio.create_subprocess_exec(sys.executable, str(ROOT / 'farm/child.py'),
+                str(path), host, str(port), cwd=path.parent, env=environment,
+                start_new_session=True, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        except Exception as error:
+            await asyncio.to_thread(record_finish, run_id, 'ERROR', str(error), None)
+            return
+        with self.lock:
+            self.processes[script['id'], run_id] = process
+        if self.canceled(script):
+            kill_group(process)
         output = bytearray()
-        state = {'limited': False}
+        limited = False
 
-        def read_output():
+        async def collect():
+            nonlocal limited
             while True:
-                chunk = process.stdout.read(4096)
+                chunk = await process.stdout.read(4096)
                 if not chunk:
-                    return
+                    break
                 output.extend(chunk[:max(0, MAX_OUTPUT - len(output))])
                 if len(output) >= MAX_OUTPUT:
-                    state['limited'] = True
+                    limited = True
                     kill_group(process)
-                    return
+                    break
+            await process.wait()
 
-        reader = threading.Thread(target=read_output, daemon=True)
-        reader.start()
         status = 'OK'
         try:
-            process.wait(timeout=script['timeout'] or script['group_timeout'])
+            await asyncio.wait_for(collect(), timeout=script['timeout'] or script['group_timeout'])
             if process.returncode:
                 status = 'ERROR'
-        except subprocess.TimeoutExpired:
+        except asyncio.TimeoutError:
             status = 'TIMEOUT'
         finally:
             kill_group(process)
-            process.wait()
-            reader.join(2)
-            process.stdout.close()
+            await process.wait()
             with self.lock:
                 self.processes.pop((script['id'], run_id), None)
         text = output.decode('utf-8', errors='replace')
-        enabled = store.rows('SELECT enabled FROM scripts WHERE id=?', (script['id'],))
-        if enabled and not enabled[0]['enabled']:
+        if self.canceled(script):
             status = 'STOPPED'
         try:
-            matches = regex.finditer(pattern, text, timeout=.2)
-            values = list(dict.fromkeys(match.group(0) for _, match in zip(range(MAX_MATCHES), matches)))
-            store.ingest(values, script['name'], target, script['service_id'], script['id'], run_id)
+            def extract():
+                matches = regex.finditer(pattern, text, timeout=.2)
+                return list(dict.fromkeys(match.group(0) for _, match in zip(range(MAX_MATCHES), matches)
+                                          if match.end() > match.start()))
+            values = await asyncio.to_thread(extract)
+            await asyncio.to_thread(store.ingest, values, script['name'], target,
+                                    script['service_id'], script['id'], run_id, team_name=team_name)
         except Exception as error:
             status = 'REGEX_ERROR'
             text += '\n' + str(error)
-        if state['limited']:
+        if limited:
             status = 'OUTPUT_LIMIT'
-        with store.connect() as db:
-            db.execute('UPDATE runs SET finished=?,status=?,output=?,exit_code=? WHERE id=?',
-                       (time.time(), status, text, process.returncode, run_id))
+        await asyncio.to_thread(record_finish, run_id, status, text, process.returncode)
 
     def submit(self, config):
         try:
             cutoff = time.time() - config['flag_lifetime']
             with store.connect() as db:
                 db.execute("UPDATE flags SET status='SKIPPED',response='Flag lifetime exceeded' WHERE status='QUEUED' AND created<?", (cutoff,))
-            if config['protocol'] == 'disabled':
+            if config['protocol'] == 'disabled' or not config.get('submission_enabled', True):
                 return
             queued = store.rows("SELECT * FROM flags WHERE status='QUEUED'")
             groups = {}
@@ -188,10 +228,10 @@ class Engine:
             batch = get_fair_share(groups.values(), config['submit_limit'])
             if not batch:
                 return
+            import subprocess
             process = subprocess.Popen([sys.executable, '-m', 'farm.protocol_worker'], cwd=ROOT,
-                                       start_new_session=True, stdin=subprocess.PIPE,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LANG': 'C.UTF-8'})
+                start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LANG': 'C.UTF-8'})
             try:
                 out, err = process.communicate(json.dumps({'settings': config, 'flags': batch}).encode(), timeout=20)
                 if process.returncode:
@@ -205,10 +245,10 @@ class Engine:
             with store.connect() as db:
                 for row in batch:
                     result = results.get(row['flag'], {'status': 'QUEUED', 'response': 'Adapter omitted flag'})
-                    status = result['status']
+                    status = result.get('status', 'QUEUED')
                     if status not in ('QUEUED', 'ACCEPTED', 'REJECTED', 'SKIPPED'):
                         status = 'QUEUED'
-                    response = str(result.get('response', ''))[:4000]
+                    response = str(result.get('response', 'Adapter omitted status' if 'status' not in result else ''))[:4000]
                     db.execute('INSERT INTO attempts(flag,created,status,response) VALUES (?,?,?,?)',
                                (row['flag'], time.time(), status, response))
                     db.execute('UPDATE flags SET status=?,response=?,attempts=attempts+1 WHERE flag=?',

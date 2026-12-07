@@ -8,8 +8,9 @@ DATA = Path(os.environ.get('FARM_DATA', './data')).resolve()
 DATA.mkdir(parents=True, exist_ok=True)
 
 DEFAULTS = {
-    'protocol': 'disabled', 'submit_period': 5, 'submit_limit': 50,
+    'protocol': 'ructf_tcp', 'submission_enabled': False, 'submit_period': 5, 'submit_limit': 50,
     'flag_lifetime': 300, 'config': {}, 'custom_code': '',
+    'runner_concurrency': 16,
 }
 
 
@@ -65,7 +66,23 @@ def init():
         CREATE INDEX IF NOT EXISTS run_service ON runs(service_id,started);
         CREATE INDEX IF NOT EXISTS flags_queue ON flags(status,created);
         CREATE INDEX IF NOT EXISTS attempt_flag ON attempts(flag,created);
+        CREATE UNIQUE INDEX IF NOT EXISTS first_discovery ON discoveries(flag) WHERE duplicate=0;
+        CREATE INDEX IF NOT EXISTS discovery_service ON discoveries(service_id,created);
         ''')
+        for table, columns in {
+            'runs': {'batch_id': 'TEXT', 'team_name': "TEXT NOT NULL DEFAULT ''"},
+            'flags': {'team_name': "TEXT NOT NULL DEFAULT ''"},
+            'discoveries': {'team_name': "TEXT NOT NULL DEFAULT ''"},
+            'services': {'created': 'REAL NOT NULL DEFAULT 0', 'updated': 'REAL NOT NULL DEFAULT 0',
+                         'target_names': "TEXT NOT NULL DEFAULT '{}'"},
+        }.items():
+            existing = {row['name'] for row in db.execute('PRAGMA table_info(' + table + ')')}
+            for column, definition in columns.items():
+                if column not in existing:
+                    db.execute('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition)
+        db.execute('CREATE INDEX IF NOT EXISTS run_batch ON runs(script_id,batch_id)')
+        db.execute('UPDATE services SET created=COALESCE((SELECT MIN(created) FROM scripts WHERE service_id=services.id),?) WHERE created=0', (time.time(),))
+        db.execute('UPDATE services SET updated=created WHERE updated=0')
         # A worker may have died between recording a start and completing it.
         db.execute("UPDATE runs SET status='INTERRUPTED',finished=? WHERE finished IS NULL", (time.time(),))
 
@@ -80,19 +97,19 @@ def event(message):
         db.execute('INSERT INTO events(created,message) VALUES (?,?)', (time.time(), message[:4000]))
 
 
-def ingest(values, script_name, target, service_id=None, script_id=None, run_id=None):
+def ingest(values, script_name, target, service_id=None, script_id=None, run_id=None, connection=None, team_name=''):
     """Deduplication and provenance are committed in the same transaction."""
     fresh = 0
-    with connect() as db:
+    with (connect() if connection is None else contextlib.nullcontext(connection)) as db:
         for flag in values:
-            cur = db.execute('INSERT OR IGNORE INTO flags(flag,script_name,target,service_id,created) VALUES (?,?,?,?,?)',
-                             (flag, script_name, target, service_id, time.time()))
+            cur = db.execute('INSERT OR IGNORE INTO flags(flag,script_name,target,service_id,created,team_name) VALUES (?,?,?,?,?,?)',
+                             (flag, script_name, target, service_id, time.time(), team_name))
             duplicate = cur.rowcount == 0
             fresh += not duplicate
             db.execute('''INSERT INTO discoveries
-                (flag,run_id,script_id,service_id,script_name,target,created,duplicate)
-                VALUES (?,?,?,?,?,?,?,?)''',
-                (flag, run_id, script_id, service_id, script_name, target, time.time(), duplicate))
+                (flag,run_id,script_id,service_id,script_name,target,created,duplicate,team_name)
+                VALUES (?,?,?,?,?,?,?,?,?)''',
+                (flag, run_id, script_id, service_id, script_name, target, time.time(), duplicate, team_name))
         if run_id:
             db.execute('UPDATE runs SET found=found+?,fresh=fresh+? WHERE id=?', (len(values), fresh, run_id))
     return fresh

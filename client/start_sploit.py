@@ -261,6 +261,9 @@ def post_flags(args, flags):
         
     data = [{'flag': item['flag'], 'sploit': sploit_name, 'team': item['team']}
             for item in flags]
+    if args.service_id is not None:
+        for item in data:
+            item['service_id'] = args.service_id
 
     req = Request(urljoin(args.server_url, '/api/post_flags'))
     req.add_header('Content-Type', 'application/json')

@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 DB = os.environ.get('MOCK_DATABASE', '/tmp/farm-mock.sqlite')
 
@@ -17,9 +18,15 @@ def valid_flags(port, tick):
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != '/flag' or self.server.server_port not in (48764, 48766):
+        path = urlsplit(self.path)
+        if path.path != '/flag' or self.server.server_port not in (48764, 48766):
             self.send_error(404)
             return
+        delay = parse_qs(path.query).get('delay', ['0'])[0]
+        try:
+            time.sleep(min(2, max(0, float(delay))))
+        except ValueError:
+            pass
         # Also include one invalid flag-shaped string for a visible rejection.
         payload = '\n'.join(valid_flags(self.server.server_port, int(time.time() // 30)) + ['DEMO_' + '0' * 24])
         self.send_response(200)

@@ -1,12 +1,13 @@
 import ast
+import hashlib
 import hmac
-import io
 import json
 import os
 import time
+from datetime import timedelta
 
 import regex
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import Flask, Response, jsonify, redirect, render_template, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
 
 from farm import storage as store
@@ -14,6 +15,9 @@ from farm.engine import Engine, ROOT, settings, split_target
 
 app = Flask(__name__, static_folder=str(ROOT / 'farm/web'), static_url_path='/static')
 app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024
+app.secret_key = os.environ.get('FARM_SESSION_SECRET') or os.environ.get('FARM_TOKEN')
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
+                  PERMANENT_SESSION_LIFETIME=timedelta(days=30))
 engine = Engine()
 
 
@@ -40,8 +44,30 @@ def pattern(value):
 def code(value):
     if not isinstance(value, str) or not value.strip() or len(value) > 250000:
         fail('Python source is required, maximum 250 KB')
-    ast.parse(value)
+    try:
+        ast.parse(value)
+    except SyntaxError as error:
+        fail(f'Python, строка {error.lineno}, столбец {error.offset}: {error.msg}')
     return value
+
+
+def code_warnings(source):
+    warnings = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == 'argv':
+            if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, int) and node.slice.value > 2:
+                warnings.append(f'Строка {node.lineno}: argv[{node.slice.value}] не передается фермой. Доступны argv[1] = host и argv[2] = port. Для дополнительных аргументов нужен собственный default.')
+    if not any(marker in source for marker in ('argv', 'FARM_TARGET', 'FARM_HOST', 'argparse', 'click')):
+        warnings.append('Не видно чтения цели. Используй sys.argv[1] для host и sys.argv[2] для port или переменные FARM_HOST и FARM_PORT.')
+    if 'argparse' in source or 'click' in source:
+        warnings.append('Ферма передает позиционные host и port. Проверь совместимость парсера аргументов.')
+    return warnings
+
+
+@app.post('/api/v1/scripts/validate')
+def validate_script():
+    source = code(request.get_json()['code'])
+    return jsonify(valid=True, warnings=code_warnings(source))
 
 
 def name(value):
@@ -52,18 +78,53 @@ def name(value):
 
 @app.before_request
 def authorize():
-    if request.path == '/healthz':
+    if request.path in ('/healthz', '/login') or request.path.startswith('/static/'):
         return
     token = request.headers.get('X-Token', '')
     bearer = request.headers.get('Authorization', '')
     auth = request.authorization
     expected = os.environ.get('FARM_TOKEN', '')
-    if expected and (hmac.compare_digest(token, expected) or hmac.compare_digest(bearer, 'Bearer ' + expected)):
+    if expected and (secure_equal(token, expected) or secure_equal(bearer, 'Bearer ' + expected)):
         return
     password = os.environ.get('FARM_PASSWORD', '')
-    if password and auth and auth.type == 'basic' and hmac.compare_digest(auth.password or '', password):
+    username = os.environ.get('FARM_USERNAME', 'admin')
+    if password and auth and auth.type == 'basic' and secure_equal(auth.username or '', username) and secure_equal(auth.password or '', password):
         return
-    return Response('Authentication required', 401, {'WWW-Authenticate': 'Basic realm="CTF Farm"'})
+    if password and session.get('identity') and secure_equal(session['identity'], session_identity()):
+        return
+    if request.path.startswith('/api/'):
+        return jsonify(error='Authentication required'), 401
+    return redirect('/login', code=303)
+
+
+def secure_equal(left, right):
+    return hmac.compare_digest(left.encode('utf-8'), right.encode('utf-8'))
+
+
+def session_identity():
+    value = os.environ.get('FARM_USERNAME', 'admin') + '\0' + os.environ.get('FARM_PASSWORD', '')
+    return hmac.new(str(app.secret_key).encode(), value.encode(), hashlib.sha256).hexdigest()
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    error = None
+    username = request.form.get('username', '')
+    if request.method == 'POST':
+        password = os.environ.get('FARM_PASSWORD', '')
+        if password and secure_equal(username, os.environ.get('FARM_USERNAME', 'admin')) and secure_equal(request.form.get('password', ''), password):
+            session.clear()
+            session['identity'] = session_identity()
+            session.permanent = request.form.get('remember') == 'on'
+            return redirect('/', code=303)
+        error = 'Проверь логин и пароль'
+    return render_template('login.html', error=error, username=username), 401 if error else 200
+
+
+@app.post('/logout')
+def logout():
+    session.clear()
+    return redirect('/login', code=303)
 
 
 @app.before_request
@@ -79,7 +140,7 @@ def headers(response):
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['X-Frame-Options'] = 'DENY'
     response.headers['Cache-Control'] = 'no-store'
-    response.headers['Content-Security-Policy'] = "default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
+    response.headers['Content-Security-Policy'] = "default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
     return response
 
 
@@ -109,7 +170,17 @@ def services():
     result = store.rows('SELECT * FROM services ORDER BY id')
     for row in result:
         row['targets'] = json.loads(row['targets'])
+        row['target_names'] = json.loads(row['target_names'])
     return jsonify(result)
+
+
+@app.get('/api/v1/capabilities')
+def capabilities():
+    return jsonify(api_version=1, revision=os.environ.get('FARM_REVISION', 'unknown'), runner='asyncio',
+        limits={'running_scripts':16,'concurrent_targets_max':16,'source_characters':250000,'output_bytes':128*1024},
+        authentication={'browser':'/login','api':['X-Token','Authorization: Bearer']},
+        routes=sorted([{'path':rule.rule,'methods':sorted(rule.methods - {'HEAD','OPTIONS'})}
+                       for rule in app.url_map.iter_rules() if rule.rule.startswith('/api/')], key=lambda row:row['path']))
 
 
 @app.route('/api/v1/services', methods=['POST'])
@@ -119,7 +190,24 @@ def save_service(sid=None):
     targets = data['targets']
     if isinstance(targets, str):
         targets = targets.splitlines()
-    targets = list(dict.fromkeys(target.strip() for target in targets if target.strip()))
+    target_names = dict(data.get('target_names', {}))
+    addresses = []
+    for entry in targets:
+        team = ''
+        if isinstance(entry, dict):
+            address, team = entry['address'].strip(), entry.get('team', '').strip()
+        elif '|' in entry:
+            team, address = (part.strip() for part in entry.split('|', 1))
+        else:
+            address = entry.strip()
+        if address:
+            addresses.append(address)
+            if team:
+                target_names[address] = name(team)
+    targets = list(dict.fromkeys(addresses))
+    if any(target not in targets for target in target_names):
+        fail('Team names must refer to configured targets')
+    target_names = {target: name(team) for target, team in target_names.items() if team}
     if not 1 <= len(targets) <= 2000:
         fail('Specify 1 to 2000 host:port targets')
     for target in targets:
@@ -128,13 +216,14 @@ def save_service(sid=None):
             fail('Invalid host:port target')
     values = (name(data['name']), json.dumps(targets), pattern(data['flag_regex']),
               number(data.get('period', 120)), number(data.get('timeout', 15), maximum=300))
+    values += (json.dumps(target_names),)
     with store.connect() as db:
         if sid:
             if not db.execute('SELECT id FROM services WHERE id=?', (sid,)).fetchone():
                 return jsonify(error='Service not found'), 404
-            db.execute('UPDATE services SET name=?,targets=?,flag_regex=?,period=?,timeout=? WHERE id=?', values + (sid,))
+            db.execute('UPDATE services SET name=?,targets=?,flag_regex=?,period=?,timeout=?,target_names=?,updated=? WHERE id=?', values + (time.time(), sid))
         else:
-            sid = db.execute('INSERT INTO services(name,targets,flag_regex,period,timeout) VALUES (?,?,?,?,?)', values).lastrowid
+            sid = db.execute('INSERT INTO services(name,targets,flag_regex,period,timeout,target_names,created,updated) VALUES (?,?,?,?,?,?,?,?)', values + (time.time(),time.time())).lastrowid
     return jsonify(id=sid)
 
 
@@ -146,7 +235,21 @@ def scripts():
     with engine.lock:
         for row in result:
             row['running'] = row['id'] in engine.active
+            if request.args.get('include_code') == '0':
+                row.pop('code')
     return jsonify(result)
+
+
+@app.get('/api/v1/scripts/<int:sid>')
+def script_detail(sid):
+    result = store.rows('''SELECT s.*,g.name AS service_name,g.period AS group_period,
+        g.timeout AS group_timeout,g.flag_regex AS group_regex FROM scripts s
+        JOIN services g ON g.id=s.service_id WHERE s.id=?''', (sid,))
+    if not result:
+        return jsonify(error='Script not found'), 404
+    with engine.lock:
+        result[0]['running'] = sid in engine.active
+    return jsonify(result[0])
 
 
 @app.route('/api/v1/scripts', methods=['POST'])
@@ -177,7 +280,7 @@ def save_script(sid=None):
         else:
             sid = db.execute('''INSERT INTO scripts
                 (service_id,name,code,flag_regex,period,timeout,updated,created) VALUES (?,?,?,?,?,?,?,?)''', values + (time.time(),)).lastrowid
-    return jsonify(id=sid)
+    return jsonify(id=sid, warnings=code_warnings(data['code']))
 
 
 @app.post('/api/v1/scripts/<int:sid>/<action>')
@@ -198,6 +301,15 @@ def page_args():
     return min(200, max(1, int(request.args.get('limit', 50)))), max(0, int(request.args.get('offset', 0)))
 
 
+def annotate_sources(items):
+    groups = {row['id']: row for row in store.rows('SELECT id,name,target_names FROM services')}
+    for row in items:
+        group = groups.get(row.get('service_id'))
+        row['service_name'] = group['name'] if group else ''
+        row['team_name'] = row.get('team_name') or (json.loads(group['target_names']).get(row['target'], '') if group else '')
+    return items
+
+
 @app.get('/api/v1/runs')
 def runs():
     where, args = [], []
@@ -215,7 +327,7 @@ def runs():
     result = store.rows('SELECT * FROM runs' + clause + ' ORDER BY id DESC LIMIT ? OFFSET ?', args + list(page_args()))
     for row in result:
         row.pop('output')
-    return jsonify(items=result, total=count)
+    return jsonify(items=annotate_sources(result), total=count)
 
 
 @app.get('/api/v1/runs/<int:rid>')
@@ -226,7 +338,8 @@ def run_detail(rid):
     result = rows[0]
     result['flags'] = store.rows('''SELECT d.*,f.status,f.response,f.attempts FROM discoveries d
         JOIN flags f ON f.flag=d.flag WHERE d.run_id=? ORDER BY d.id''', (rid,))
-    return jsonify(result)
+    annotate_sources(result['flags'])
+    return jsonify(annotate_sources([result])[0])
 
 
 @app.get('/api/v1/flags')
@@ -242,27 +355,27 @@ def flags():
     if request.args.get('service_id'):
         where.append('service_id=?')
         args.append(int(request.args['service_id']))
+    if request.args.get('script_id'):
+        where.append('flag IN (SELECT flag FROM discoveries WHERE script_id=? AND duplicate=0)')
+        args.append(int(request.args['script_id']))
     clause = ' WHERE ' + ' AND '.join(where) if where else ''
     return jsonify(total=store.rows('SELECT COUNT(*) AS n FROM flags' + clause, args)[0]['n'],
-        items=store.rows('SELECT * FROM flags' + clause + ' ORDER BY created DESC LIMIT ? OFFSET ?', args + list(page_args())))
+        items=annotate_sources(store.rows('SELECT * FROM flags' + clause + ' ORDER BY created DESC LIMIT ? OFFSET ?', args + list(page_args()))))
 
 
 @app.get('/api/v1/flag')
 def flag_detail():
     flag = request.args['flag']
-    return jsonify(discoveries=store.rows('SELECT * FROM discoveries WHERE flag=? ORDER BY id DESC', (flag,)),
+    return jsonify(discoveries=annotate_sources(store.rows('SELECT * FROM discoveries WHERE flag=? ORDER BY id DESC', (flag,))),
                    attempts=store.rows('SELECT * FROM attempts WHERE flag=? ORDER BY id DESC', (flag,)))
 
 
 @app.get('/api/v1/stats')
 def stats():
-    cutoff = time.time() - number(request.args.get('window', 300), maximum=604800)
-    groups = store.rows('''SELECT d.script_id,d.service_id,COUNT(*) AS found,SUM(1-d.duplicate) AS fresh,
-        SUM(d.duplicate) AS duplicates,SUM(CASE WHEN f.status='ACCEPTED' THEN 1 ELSE 0 END) AS accepted
-        FROM discoveries d JOIN flags f ON d.flag=f.flag WHERE d.created>=?
-        GROUP BY d.script_id,d.service_id''', (cutoff,))
-    return jsonify(groups=groups, queue=store.rows('SELECT status,COUNT(*) AS count FROM flags GROUP BY status'),
-        events=store.rows('SELECT * FROM events ORDER BY id DESC LIMIT 10'), heartbeat=engine.heartbeat)
+    from farm.statistics import snapshot
+    result = snapshot(number(request.args.get('window', 300), maximum=604800))
+    result['heartbeat'] = engine.heartbeat
+    return jsonify(result)
 
 
 @app.route('/api/v1/settings', methods=['GET', 'PUT'])
@@ -281,6 +394,11 @@ def configuration():
             'submit_period': number(data.get('submit_period', 5)),
             'submit_limit': int(number(data.get('submit_limit', 50), maximum=1000)),
             'flag_lifetime': number(data.get('flag_lifetime', 300))}
+    data['runner_concurrency'] = int(number(request.json.get('runner_concurrency', 16), maximum=16))
+    enabled = request.json.get('submission_enabled', data['protocol'] != 'disabled')
+    if not isinstance(enabled, bool):
+        fail('submission_enabled must be a boolean')
+    data['submission_enabled'] = enabled
     with store.connect() as db:
         db.execute('INSERT OR REPLACE INTO settings(id,value) VALUES(1,?)', (json.dumps(data),))
     return jsonify(ok=True)
@@ -306,13 +424,34 @@ def receive_flags():
     data = request.get_json()
     if not isinstance(data, list) or len(data) > 10000:
         fail('Expected a list of up to 10000 flags')
-    fresh = 0
+    records = []
     for item in data:
         flag = item['flag']
         if not isinstance(flag, str) or not 1 <= len(flag) <= 4096:
             fail('Invalid flag value')
-        fresh += store.ingest([flag], name(item.get('sploit', 'API')), name(item.get('team', '*')),
-                              int(item['service_id']) if item.get('service_id') else None)
+        script_id = int(item['script_id']) if item.get('script_id') else None
+        service_id = int(item['service_id']) if item.get('service_id') else None
+        script_name = item.get('sploit', 'API')
+        target = item.get('target', item.get('team', '*'))
+        team_name = item.get('team_name', '')
+        if script_id:
+            script = store.rows('SELECT name,service_id FROM scripts WHERE id=?', (script_id,))
+            if not script:
+                fail('Script not found')
+            if service_id and service_id != script[0]['service_id']:
+                fail('Script belongs to a different service')
+            service_id = script[0]['service_id']
+            script_name = script[0]['name']
+        if service_id and not store.rows('SELECT id FROM services WHERE id=?', (service_id,)):
+            fail('Service not found')
+        if service_id and not team_name:
+            group = store.rows('SELECT target_names FROM services WHERE id=?', (service_id,))[0]
+            team_name = json.loads(group['target_names']).get(target, '')
+        records.append((flag, name(script_name), name(target), service_id, script_id, name(team_name) if team_name else ''))
+    fresh = 0
+    with store.connect() as db:
+        for flag, script_name, target, service_id, script_id, team_name in records:
+            fresh += store.ingest([flag], script_name, target, service_id, script_id, connection=db, team_name=team_name)
     return jsonify(found=len(data), fresh=fresh, duplicates=len(data) - fresh)
 
 
