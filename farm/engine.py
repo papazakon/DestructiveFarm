@@ -54,6 +54,7 @@ class Engine:
         self.last_submit = 0
         self.submitting = False
         self.heartbeat = 0
+        self.event_loop = None
 
     def start(self):
         threading.Thread(target=lambda: asyncio.run(self.loop()), daemon=True, name='farm-scheduler').start()
@@ -64,12 +65,19 @@ class Engine:
             for (sid, _), process in list(self.processes.items()):
                 if sid == script_id:
                     kill_group(process)
+        if self.event_loop:
+            asyncio.run_coroutine_threadsafe(self.wake_waiters(), self.event_loop)
+
+    async def wake_waiters(self):
+        async with self.condition:
+            self.condition.notify_all()
 
     def canceled(self, script):
         with self.lock:
             return self.generations.get(script['id'], 0) != script['_generation']
 
     async def loop(self):
+        self.event_loop = asyncio.get_running_loop()
         tasks = set()
         while True:
             try:
@@ -121,7 +129,9 @@ class Engine:
 
     async def run_target(self, script, target, path, batch_id):
         async with self.condition:
-            await self.condition.wait_for(lambda: self.running_targets < self.target_limit)
+            await self.condition.wait_for(lambda: self.canceled(script) or self.running_targets < self.target_limit)
+            if self.canceled(script):
+                return
             self.running_targets += 1
         try:
             if not self.canceled(script):

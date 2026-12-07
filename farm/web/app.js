@@ -331,6 +331,7 @@ async function saveEditor() {
     const id = data.id;
     delete data.id;
     const result = await api('scripts' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', data);
+    form.querySelector('.form-error').textContent = '';
     form.elements.id.value = result.id;
     $('#editor-status').textContent = result.warnings.length ? result.warnings.join(' ') : 'Сохранено';
     return result.id;
