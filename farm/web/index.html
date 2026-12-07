@@ -20,6 +20,8 @@
     <button data-tab="flags">
      Флаги и сдача
     </button>
+    <button data-tab="history">История запусков</button>
+    <button data-tab="own">Наши флаги</button>
     <button data-tab="settings">
      Протокол жюри
     </button>
@@ -77,16 +79,19 @@
    </details>
    <section class="tab" id="scripts">
     <div class="toolbar">
-     <h2>
-      Сервисы
-     </h2>
+     <div class="actions"><button id="back-services" hidden>← Сервисы</button><h2 id="service-view-name">Сервисы</h2></div>
+     <div class="actions"><button id="show-archive">Архив</button>
      <button class="primary" id="add-service">
       + Добавить сервис
      </button>
+     </div>
     </div>
+    <div class="actions" id="service-detail-actions"></div>
     <div id="services">
     </div>
-    <section class="panel">
+    <div class="toolbar pager"><button id="services-prev">Назад</button><span id="services-page"></span><button id="services-next">Далее</button></div>
+   </section>
+    <section class="tab panel" id="history" hidden>
      <div class="toolbar">
       <h2>
        История запусков
@@ -121,6 +126,13 @@
       </button>
      </div>
     </section>
+   <section class="tab panel" hidden id="own">
+    <div class="toolbar"><h2>Проверка своей команды</h2><strong id="own-count" class="own-count"></strong></div>
+    <p class="muted">Флаги со своей цели сохраняются отдельно и не отправляются жюри. Период выбирается сверху.</p>
+    <div class="filters"><select id="own-service" aria-label="Свой сервис"></select><select id="own-script" aria-label="Скрипт проверки своей цели"></select></div>
+    <details><summary>Какие скрипты получили наши флаги</summary><div id="own-groups"></div></details>
+    <div id="own-list"></div>
+    <div class="toolbar"><button id="own-prev">Назад</button><span id="own-page"></span><button id="own-next">Далее</button></div>
    </section>
    <section class="tab" hidden="" id="flags">
     <section class="panel">
@@ -262,6 +274,7 @@
   <dialog id="service-dialog">
    <form id="service-form">
     <p class="muted" id="service-metadata"></p>
+    <label class="inline"><input type="checkbox" name="archived">В архиве</label>
     <div class="toolbar">
      <h2>
       Настройки сервиса
@@ -282,6 +295,11 @@
 [fd00::1]:8080" required="" rows="7"></textarea>
     </label>
     <label>
+     Наша команда, отдельный host:port
+     <input name="own_target" placeholder="Например, 10.10.19.1:8080" spellcheck="false">
+    </label>
+    <p class="muted">Необязательно. Эта цель добавляется к обходу один раз. Ее флаги выделяются красным во вкладке «Наши флаги» и не отправляются жюри.</p>
+    <label>
      Регулярное выражение флага
      <input name="flag_regex" placeholder="[A-Z0-9]{31}=" required="" spellcheck="false"/>
     </label>
@@ -291,12 +309,13 @@
       <input min="1" name="period" required="" type="number" value="120"/>
      </label>
      <label>
-      Таймаут одной цели, с
-      <input max="300" min="1" name="timeout" required="" type="number" value="15"/>
+      Лимит выполнения на цель, с
+      <input max="300" min="1" name="timeout" required="" type="number" value="120"/>
      </label>
+     <label>Параллельных обходов скрипта<input min="1" max="4" name="max_instances" required type="number" value="2"></label>
     </div>
     <p class="muted">
-     Скрипты наследуют эти значения. Период определяет частоту обхода списка, таймаут ограничивает один процесс.
+     Период задает частоту запуска. Лимит ограничивает весь Python-процесс для одной цели, включая ожидание ответа. Сетевой таймаут задается в коде. Долгий обход может выполняться параллельно со следующим в пределах указанного количества.
     </p>
     <button class="primary">
      Сохранить сервис
@@ -348,9 +367,10 @@
        <input min="1" name="period" placeholder="Наследовать" type="number"/>
       </label>
       <label>
-       Таймаут, с
+       Лимит выполнения, с
        <input max="300" min="1" name="timeout" placeholder="Наследовать" type="number"/>
       </label>
+      <label>Параллельных обходов<input min="1" max="4" name="max_instances" placeholder="Наследовать" type="number"></label>
      </div>
     </details>
     <div class="actions">

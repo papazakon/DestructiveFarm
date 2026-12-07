@@ -33,6 +33,13 @@ def number(value, minimum=1, maximum=86400):
     return value
 
 
+def instances(value):
+    value = number(value, maximum=4)
+    if not value.is_integer():
+        fail('max_instances must be an integer from 1 to 4')
+    return int(value)
+
+
 def pattern(value):
     if not isinstance(value, str) or not value or len(value) > 2000:
         fail('Flag regex is required, maximum 2000 characters')
@@ -184,7 +191,7 @@ def services():
 @app.get('/api/v1/capabilities')
 def capabilities():
     return jsonify(api_version=1, revision=os.environ.get('FARM_REVISION', 'unknown'), runner='asyncio',
-        limits={'running_scripts':16,'concurrent_targets_max':16,'source_characters':250000,'output_bytes':128*1024},
+        limits={'running_batches':16,'instances_per_script_max':4,'concurrent_targets_max':16,'source_characters':250000,'output_bytes':128*1024},
         authentication={'browser':'/login','api':['X-Token','Authorization: Bearer']},
         routes=sorted([{'path':rule.rule,'methods':sorted(rule.methods - {'HEAD','OPTIONS'})}
                        for rule in app.url_map.iter_rules() if rule.rule.startswith('/api/')], key=lambda row:row['path']))
@@ -226,26 +233,47 @@ def save_service(sid=None):
         if not host or any(char.isspace() for char in host) or '/' in host or not 1 <= port <= 65535:
             fail('Invalid host:port target')
     values = (name(data['name']), json.dumps(targets), pattern(data['flag_regex']),
-              number(data.get('period', 120)), number(data.get('timeout', 15), maximum=300))
+              number(data.get('period', 120)), number(data.get('timeout', 120), maximum=300))
     values += (json.dumps(target_names),)
-    with store.connect() as db:
+    previous = store.rows('SELECT archived,own_target FROM services WHERE id=?', (sid,)) if sid else []
+    archived = data.get('archived', previous[0]['archived'] if previous else False)
+    if archived not in (True, False, 0, 1):
+        fail('archived must be a boolean')
+    values += (int(archived),)
+    values += (instances(data.get('max_instances', 2)),)
+    own_target = data.get('own_target', previous[0]['own_target'] if previous else '')
+    if not isinstance(own_target, str):
+        fail('own_target must be a host:port string or empty')
+    own_target = own_target.strip()
+    if own_target:
+        host, port = split_target(own_target)
+        if not host or any(char.isspace() for char in host) or '/' in host or not 1 <= port <= 65535:
+            fail('Invalid own_target host:port')
+    values += (own_target,)
+    stopped = []
+    with engine.lock, store.connect() as db:
         if sid:
             if not db.execute('SELECT id FROM services WHERE id=?', (sid,)).fetchone():
                 return jsonify(error='Service not found'), 404
-            db.execute('UPDATE services SET name=?,targets=?,flag_regex=?,period=?,timeout=?,target_names=?,updated=? WHERE id=?', values + (time.time(), sid))
+            db.execute('UPDATE services SET name=?,targets=?,flag_regex=?,period=?,timeout=?,target_names=?,archived=?,max_instances=?,own_target=?,updated=? WHERE id=?', values + (time.time(), sid))
         else:
-            sid = db.execute('INSERT INTO services(name,targets,flag_regex,period,timeout,target_names,created,updated) VALUES (?,?,?,?,?,?,?,?)', values + (time.time(),time.time())).lastrowid
+            sid = db.execute('INSERT INTO services(name,targets,flag_regex,period,timeout,target_names,archived,max_instances,own_target,created,updated) VALUES (?,?,?,?,?,?,?,?,?,?,?)', values + (time.time(),time.time())).lastrowid
+        if archived:
+            stopped = [row['id'] for row in db.execute('SELECT id FROM scripts WHERE service_id=?', (sid,))]
+            db.execute('UPDATE scripts SET enabled=0 WHERE service_id=?', (sid,))
+    for script_id in stopped:
+        engine.stop_script(script_id)
     return jsonify(id=sid)
 
 
 @app.get('/api/v1/scripts')
 def scripts():
     result = store.rows('''SELECT s.*,g.name AS service_name,g.period AS group_period,
-        g.timeout AS group_timeout,g.flag_regex AS group_regex FROM scripts s
+        g.timeout AS group_timeout,g.flag_regex AS group_regex,g.max_instances AS group_max_instances FROM scripts s
         JOIN services g ON g.id=s.service_id ORDER BY s.service_id,s.id''')
     with engine.lock:
         for row in result:
-            row['running'] = row['id'] in engine.active
+            add_running_state(row)
             if request.args.get('include_code') == '0':
                 row.pop('code')
     return jsonify(result)
@@ -254,13 +282,21 @@ def scripts():
 @app.get('/api/v1/scripts/<int:sid>')
 def script_detail(sid):
     result = store.rows('''SELECT s.*,g.name AS service_name,g.period AS group_period,
-        g.timeout AS group_timeout,g.flag_regex AS group_regex FROM scripts s
+        g.timeout AS group_timeout,g.flag_regex AS group_regex,g.max_instances AS group_max_instances FROM scripts s
         JOIN services g ON g.id=s.service_id WHERE s.id=?''', (sid,))
     if not result:
         return jsonify(error='Script not found'), 404
     with engine.lock:
-        result[0]['running'] = sid in engine.active
+        add_running_state(result[0])
     return jsonify(result[0])
+
+
+def add_running_state(row):
+    row['running'] = row['id'] in engine.active
+    row['running_instances'] = engine.instance_counts.get(row['id'], 0)
+    started = [start for sid, start in engine.started_batches.values() if sid == row['id']]
+    row['running_seconds'] = max(0, time.time() - min(started)) if started else 0
+    row['long_running'] = bool(started and row['running_seconds'] > (row['period'] or row['group_period']))
 
 
 @app.route('/api/v1/scripts', methods=['POST'])
@@ -281,16 +317,17 @@ def save_script(sid=None):
               pattern(data['flag_regex']) if data.get('flag_regex') else None,
               number(data['period']) if data.get('period') else None,
               number(data['timeout'], maximum=300) if data.get('timeout') else None, time.time())
+    values += (instances(data['max_instances']) if data.get('max_instances') else None,)
     with engine.lock, store.connect() as db:
         if sid:
             if sid in engine.active:
                 return jsonify(error='Stop the script and wait for completion before editing'), 409
             if not db.execute('SELECT id FROM scripts WHERE id=?', (sid,)).fetchone():
                 return jsonify(error='Script not found'), 404
-            db.execute('UPDATE scripts SET service_id=?,name=?,code=?,flag_regex=?,period=?,timeout=?,updated=? WHERE id=?', values + (sid,))
+            db.execute('UPDATE scripts SET service_id=?,name=?,code=?,flag_regex=?,period=?,timeout=?,updated=?,max_instances=? WHERE id=?', values + (sid,))
         else:
             sid = db.execute('''INSERT INTO scripts
-                (service_id,name,code,flag_regex,period,timeout,updated,created) VALUES (?,?,?,?,?,?,?,?)''', values + (time.time(),)).lastrowid
+                (service_id,name,code,flag_regex,period,timeout,updated,max_instances,created) VALUES (?,?,?,?,?,?,?,?,?)''', values + (time.time(),)).lastrowid
     return jsonify(id=sid, warnings=code_warnings(data['code']))
 
 
@@ -301,6 +338,8 @@ def action(sid, action):
     with engine.lock, store.connect() as db:
         if not db.execute('SELECT id FROM scripts WHERE id=?', (sid,)).fetchone():
             return jsonify(error='Script not found'), 404
+        if action == 'start' and db.execute('SELECT g.archived FROM services g JOIN scripts s ON s.service_id=g.id WHERE s.id=?', (sid,)).fetchone()['archived']:
+            fail('Сервис в архиве. Сначала восстанови его в настройках.')
         db.execute('UPDATE scripts SET enabled=?,next_run=? WHERE id=?',
                    (action != 'stop', 0 if action != 'stop' else time.time(), sid))
     if action == 'stop':
@@ -349,8 +388,34 @@ def run_detail(rid):
     result = rows[0]
     result['flags'] = store.rows('''SELECT d.*,f.status,f.response,f.attempts FROM discoveries d
         JOIN flags f ON f.flag=d.flag WHERE d.run_id=? ORDER BY d.id''', (rid,))
+    result['flags'] += store.rows('''SELECT *, 'OWN' AS status, 'Своя цель, жюри не отправляется' AS response,
+        0 AS attempts, 1 AS is_own FROM own_findings WHERE run_id=? ORDER BY id''', (rid,))
     annotate_sources(result['flags'])
     return jsonify(annotate_sources([result])[0])
+
+
+@app.get('/api/v1/own-findings')
+def own_findings():
+    window = number(request.args.get('window',300), maximum=604800)
+    where, args = ['created>=?'], [time.time()-window]
+    for key in ('script_id','service_id'):
+        if request.args.get(key):
+            where.append(key+'=?')
+            args.append(int(request.args[key]))
+    if request.args.get('flag'):
+        where.append('flag=?')
+        args.append(request.args['flag'])
+    clause = ' WHERE '+' AND '.join(where)
+    with store.connect() as db:
+        db.execute('BEGIN')
+        total = db.execute('SELECT COUNT(*) AS n, COUNT(DISTINCT flag) AS unique_flags FROM own_findings'+clause,args).fetchone()
+        items = [dict(row) for row in db.execute('SELECT *,1 AS is_own FROM own_findings'+clause+
+                    ' ORDER BY id DESC LIMIT ? OFFSET ?',args+list(page_args()))]
+        groups = [dict(row) for row in db.execute('''SELECT service_id,script_id,script_name,target,
+            COUNT(*) AS found,COUNT(DISTINCT flag) AS unique_flags,MAX(created) AS last_seen
+            FROM own_findings'''+clause+' GROUP BY service_id,script_id,script_name,target ORDER BY last_seen DESC',args)]
+    return jsonify(total=total['n'],unique_flags=total['unique_flags'],window=window,
+                   items=annotate_sources(items),groups=annotate_sources(groups))
 
 
 @app.get('/api/v1/flags')
@@ -428,7 +493,10 @@ def legacy_config():
         fail('Create a service first')
     service = rows[0]
     config = settings()
-    return jsonify(TEAMS={target: target for target in json.loads(service['targets'])},
+    targets = json.loads(service['targets'])
+    if service['own_target'] and service['own_target'] not in targets:
+        targets.append(service['own_target'])
+    return jsonify(TEAMS={target: target for target in targets}, OWN_TARGET=service['own_target'],
                    FLAG_FORMAT=service['flag_regex'], FLAG_LIFETIME=config['flag_lifetime'],
                    SUBMIT_PERIOD=config['submit_period'])
 
@@ -464,10 +532,12 @@ def receive_flags():
             team_name = json.loads(group['target_names']).get(target, '')
         records.append((flag, name(script_name), name(target), service_id, script_id, name(team_name) if team_name else ''))
     fresh = 0
+    own = 0
     with store.connect() as db:
         for flag, script_name, target, service_id, script_id, team_name in records:
+            own += bool(store.own_service(db,target))
             fresh += store.ingest([flag], script_name, target, service_id, script_id, connection=db, team_name=team_name)
-    return jsonify(found=len(data), fresh=fresh, duplicates=len(data) - fresh)
+    return jsonify(found=len(data), fresh=fresh, duplicates=len(data) - fresh - own, own=own)
 
 
 @app.get('/api/v1/backup')

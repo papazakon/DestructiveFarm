@@ -15,7 +15,11 @@ let services = [],
     statistics = {},
     runOffset = 0,
     flagOffset = 0,
+    ownOffset = 0,
     currentTab = 'scripts';
+const SERVICE_PAGE_SIZE = 5;
+const TABLE_PAGE_SIZE = 10;
+let servicePage = 0, scriptPage = 0, selectedService = null, archiveView = false;
 let refreshing = false;
 const customExample = `import requests
 
@@ -87,7 +91,9 @@ function table(headings, rows) {
 function fillForm(form, data) {
     form.reset();
     for (const [key, value] of Object.entries(data)) {
-        if (form.elements.namedItem(key)) form.elements.namedItem(key).value = value ?? '';
+        const field = form.elements.namedItem(key);
+        if (field && field.type === 'checkbox') field.checked = Boolean(value);
+        else if (field) field.value = value ?? '';
     }
     const error = form.querySelector('.form-error');
     if (error) error.textContent = '';
@@ -158,6 +164,11 @@ function acceptedCounter(counter, attribute, id) {
     return `<button class="accepted-count" ${attribute}="${id}" title="Подробная статистика"><strong>${counter.accepted}</strong><span>принято</span></button>`;
 }
 
+function ownBadge(kind, id) {
+    const row = (statistics['own_' + kind] || []).find(item => item[kind === 'services' ? 'service_id' : 'script_id'] === id);
+    return row ? `<button class="own-alert" data-own-${kind === 'services' ? 'service' : 'script'}="${id}" title="Наш флаг получен за выбранный период. Открыть находки">! Наши флаги: ${row.unique_flags}</button>` : '';
+}
+
 function toggleButton(script) {
     const stopping = script.running && !script.enabled;
     const stop = script.enabled || stopping;
@@ -174,44 +185,71 @@ function lastRun(script) {
 }
 
 function renderServices() {
-    const expandedServices = new Set([...document.querySelectorAll('#services details[open]')].map(item => item.dataset.service));
-    const existingScriptLists = new Set([...document.querySelectorAll('#services details[data-scripts]')].map(item => item.dataset.service));
-    choices($('#history-service'), services, 'Все сервисы');
-    choices($('#flag-service'), services, 'Все сервисы');
-    choices($('#history-script'), scripts, 'Все скрипты');
-    choices($('#flag-script'), scripts, 'Все скрипты');
-    $('#services').innerHTML = services.length ? services.map(service => {
-        const lifetime = lifetimeFor('services', service.id);
-        const members = scripts.filter(script => script.service_id === service.id);
-        const listKey = 'scripts-' + service.id;
-        const listOpen = expandedServices.has(listKey) || (!existingScriptLists.has(listKey) && service.id === services[0].id);
-        const groupStop = members.some(script => script.enabled || script.running);
-        return `<article class="service"><header><div><h3>${escapeHTML(service.name)}</h3>${acceptedCounter(lifetime, 'data-service-stats', service.id)}</div><div class="actions"><button data-service-edit="${service.id}">Настройки</button><button data-service-history="${service.id}">История</button><button data-service-${groupStop ? 'stop' : 'start'}="${service.id}" class="toggle ${groupStop ? 'stop' : 'start'}" title="${groupStop ? 'Остановить все скрипты сервиса' : 'Запустить все скрипты сервиса'}">${groupStop ? '■' : '▶'}</button><button data-add-script="${service.id}" class="primary">+ Скрипт</button></div></header>
-        <details data-scripts data-service="${listKey}" ${listOpen ? 'open' : ''}><summary>Скрипты (${members.length})</summary>
-        ${members.length ? members.map(script=>{
-            const lifetime = lifetimeFor('scripts', script.id);
-            return `<div class="script"><div><div class="script-title">${escapeHTML(script.name)}</div><div class="script-meta">${lastRun(script)}</div></div>${acceptedCounter(lifetime, 'data-script-stats', script.id)}<div class="actions">${toggleButton(script)}<button data-history="${script.id}">История</button><button data-edit-script="${script.id}">Настройки</button></div></div>`;
-        }).join('') : '<p class="muted">Добавь Python-файл или вставь код для этого сервиса.</p>'}</details></article>`;
-    }).join('') : '<div class="panel empty">Добавь сервис, укажи его цели и формат флага, затем загрузи скрипт.</div>';
+    const activeIds = new Set(services.filter(service => !service.archived).map(service => service.id));
+    const filterServices = archiveView ? services : services.filter(service => !service.archived);
+    const filterScripts = archiveView ? scripts : scripts.filter(script => activeIds.has(script.service_id));
+    choices($('#history-service'), filterServices, 'Все сервисы');
+    choices($('#flag-service'), filterServices, 'Все сервисы');
+    choices($('#history-script'), filterScripts, 'Все скрипты');
+    choices($('#flag-script'), filterScripts, 'Все скрипты');
+    choices($('#own-service'), services, 'Все сервисы');
+    choices($('#own-script'), scripts, 'Все скрипты');
+    const selected = services.find(service => service.id === selectedService);
+    if (selectedService && !selected) selectedService = null;
+    $('#back-services').hidden = !selected;
+    $('#show-archive').hidden = Boolean(selected);
+    $('#show-archive').textContent = archiveView ? 'Активные сервисы' : 'Архив';
+    $('#service-view-name').textContent = selected ? selected.name : archiveView ? 'Архив сервисов' : 'Сервисы';
+    $('#add-service').textContent = selected ? '+ Скрипт' : '+ Добавить сервис';
+    $('#service-detail-actions').innerHTML = selected ? `<button data-service-edit="${selected.id}">Настройки сервиса</button><button data-service-history="${selected.id}">История сервиса</button>${selected.own_target ? `<button data-own-service="${selected.id}">Наши флаги</button>` : ''}` : '';
+    const items = selected ? scripts.filter(script => script.service_id === selected.id) : services.filter(service => Boolean(service.archived) === archiveView);
+    const pages = Math.max(1, Math.ceil(items.length / SERVICE_PAGE_SIZE));
+    if (selected) scriptPage = Math.min(scriptPage, pages - 1);
+    else servicePage = Math.min(servicePage, pages - 1);
+    const page = selected ? scriptPage : servicePage;
+    const visible = items.slice(page * SERVICE_PAGE_SIZE, (page + 1) * SERVICE_PAGE_SIZE);
+    if (selected) {
+        $('#services').className = 'script-list';
+        $('#services').innerHTML = visible.map(script => `<div class="script"><div class="script-text"><div class="script-title">${escapeHTML(script.name)} ${ownBadge('scripts', script.id)} ${script.long_running ? `<span class="slow-warning" title="Обход выполняется ${Math.floor(script.running_seconds)} с, дольше периода. Допустимо до ${script.max_instances || script.group_max_instances} параллельных обходов.">!</span>` : ''} ${script.running_instances > 1 ? `<span class="badge RUNNING" title="Параллельных обходов">${script.running_instances}×</span>` : ''}</div><div class="script-meta">${lastRun(script)}</div></div>${acceptedCounter(lifetimeFor('scripts', script.id), 'data-script-stats', script.id)}<div class="actions">${toggleButton(script)}<button data-history="${script.id}">История</button><button data-edit-script="${script.id}">Код</button></div></div>`).join('') || '<div class="empty">Добавь Python-файл или вставь код.</div>';
+    } else {
+        $('#services').className = 'service-list';
+        $('#services').innerHTML = visible.map(service => {
+            const stop = scripts.some(script => script.service_id === service.id && (script.enabled || script.running));
+            return `<article class="service"><div class="service-text"><button class="service-open" data-open-service="${service.id}" title="${escapeHTML(service.name)}">${escapeHTML(service.name)}</button>${ownBadge('services', service.id)}</div>${acceptedCounter(lifetimeFor('services', service.id), 'data-service-stats', service.id)}<div class="actions"><button data-service-edit="${service.id}" title="Настройки сервиса">⚙</button><button data-service-${stop ? 'stop' : 'start'}="${service.id}" class="toggle ${stop ? 'stop' : 'start'}" title="${stop ? 'Остановить все скрипты' : 'Запустить все скрипты'}" ${service.archived ? 'disabled' : ''}>${stop ? '■' : '▶'}</button></div></article>`;
+        }).join('') || '<div class="empty">Сервисов пока нет.</div>';
+    }
+    $('#services-page').textContent = `${page + 1} / ${pages}`;
+    $('#services-prev').disabled = page === 0;
+    $('#services-next').disabled = page + 1 >= pages;
 }
+
+async function openTab(name) {
+    currentTab = name;
+    document.querySelectorAll('.tab').forEach(tab => tab.hidden = tab.id !== name);
+    document.querySelectorAll('[data-tab]').forEach(button => button.classList.toggle('selected', button.dataset.tab === name));
+    $('#title').textContent = document.querySelector(`[data-tab="${name}"]`).textContent;
+    if (name === 'settings') await loadSettings();
+    await refresh();
+}
+
 async function refreshRuns() {
     const query = new URLSearchParams({
         offset: runOffset,
-        limit: 30,
+        limit: TABLE_PAGE_SIZE,
         service_id: $('#history-service').value,
         script_id: $('#history-script').value,
         only_flags: $('#only-flags').checked ? '1' : '0'
     });
     const data = await api('runs?' + query);
-    $('#runs').innerHTML = table(['Запуск', 'Скрипт', 'Источник', 'Результат', 'Флаги', ''], data.items.map(row => `<tr><td>${ago(row.started)}</td><td>${escapeHTML(row.script_name)}</td><td title="${escapeHTML(row.target)}">${escapeHTML(row.team_name || row.target)}<br><span class="muted">${escapeHTML(row.service_name)}</span></td><td>${badge(row.status)}</td><td title="${row.fresh} новых для фермы">${row.found}</td><td><button data-run="${row.id}">Детали</button></td></tr>`));
-    $('#runs-page').textContent = `${Math.min(runOffset+1,data.total)}-${Math.min(runOffset+30,data.total)} из ${data.total}`;
+    $('#runs').innerHTML = table(['Запуск', 'Скрипт', 'Источник', 'Результат', 'Флаги', ''], data.items.map(row => `<tr class="${row.is_own ? 'own-row' : ''}"><td>${ago(row.started)}</td><td>${escapeHTML(row.script_name)}</td><td title="${escapeHTML(row.target)}">${escapeHTML(row.is_own ? 'Наша команда' : row.team_name || row.target)}<br><span class="muted">${escapeHTML(row.service_name)}</span></td><td>${badge(row.status)}</td><td title="${row.is_own ? 'Своя цель, без сдачи жюри' : row.fresh + ' новых для фермы'}">${row.found}</td><td><button data-run="${row.id}">Детали</button></td></tr>`));
+    $('#runs-page').textContent = `${Math.min(runOffset+1,data.total)}-${Math.min(runOffset+TABLE_PAGE_SIZE,data.total)} из ${data.total}`;
     $('#runs-prev').disabled = runOffset === 0;
-    $('#runs-next').disabled = runOffset + 30 >= data.total;
+    $('#runs-next').disabled = runOffset + TABLE_PAGE_SIZE >= data.total;
 }
 async function refreshFlags() {
     const query = new URLSearchParams({
         offset: flagOffset,
-        limit: 30,
+        limit: TABLE_PAGE_SIZE,
         status: $('#flag-status').value,
         service_id: $('#flag-service').value,
         script_id: $('#flag-script').value,
@@ -220,9 +258,22 @@ async function refreshFlags() {
     const data = await api('flags?' + query);
     $('#flag-list').innerHTML = table([...flagColumns.map(key => flagColumnDefinitions[key].label), ''], data.items.map(row =>
         `<tr>${flagColumns.map(key => `<td class="${key === 'flag' ? 'code' : ''}">${flagColumnDefinitions[key].render(row)}</td>`).join('')}<td><button data-flag="${escapeHTML(row.flag)}">История</button></td></tr>`));
-    $('#flags-page').textContent = `${Math.min(flagOffset+1,data.total)}-${Math.min(flagOffset+30,data.total)} из ${data.total}`;
+    $('#flags-page').textContent = `${Math.min(flagOffset+1,data.total)}-${Math.min(flagOffset+TABLE_PAGE_SIZE,data.total)} из ${data.total}`;
     $('#flags-prev').disabled = flagOffset === 0;
-    $('#flags-next').disabled = flagOffset + 30 >= data.total;
+    $('#flags-next').disabled = flagOffset + TABLE_PAGE_SIZE >= data.total;
+}
+
+async function refreshOwn() {
+    const data = await api('own-findings?' + new URLSearchParams({window:$('#window').value,
+        service_id:$('#own-service').value,script_id:$('#own-script').value,offset:ownOffset,limit:TABLE_PAGE_SIZE}));
+    $('#own-count').textContent = `${data.unique_flags} разных флагов · ${data.total} находок`;
+    $('#own-groups').innerHTML = table(['Сервис','Скрипт','Флаги','Последняя находка'],data.groups.map(row =>
+        `<tr class="own-row"><td>${escapeHTML(row.service_name)}</td><td>${escapeHTML(row.script_name)}</td><td>${row.unique_flags}</td><td>${ago(row.last_seen)}</td></tr>`));
+    $('#own-list').innerHTML = table(['Когда','Сервис','Скрипт','Наш флаг',''], data.items.map(row =>
+        `<tr class="own-row"><td>${ago(row.created)}</td><td title="${escapeHTML(row.target)}">${escapeHTML(row.service_name)}</td><td>${escapeHTML(row.script_name)}</td><td class="code">${escapeHTML(row.flag)}</td><td>${row.run_id ? `<button data-run="${row.run_id}">Запуск</button>` : 'API'}</td></tr>`));
+    $('#own-page').textContent = `${Math.min(ownOffset+1,data.total)}-${Math.min(ownOffset+TABLE_PAGE_SIZE,data.total)} из ${data.total}`;
+    $('#own-prev').disabled = ownOffset === 0;
+    $('#own-next').disabled = ownOffset + TABLE_PAGE_SIZE >= data.total;
 }
 async function refresh() {
     if (refreshing) return;
@@ -260,8 +311,9 @@ async function refresh() {
         $('#heartbeat').textContent = 'Планировщик · ' + (Date.now() / 1000 - statistics.heartbeat < 10 ? 'работает' : 'нет сигнала');
         renderServices();
         await updateEditor();
-        if (currentTab === 'scripts') await refreshRuns();
+        if (currentTab === 'history') await refreshRuns();
         if (currentTab === 'flags') await refreshFlags();
+        if (currentTab === 'own') await refreshOwn();
         $('#events').innerHTML = statistics.events.map(event => `<p>${date(event.created)} · ${escapeHTML(event.message)}</p>`).join('') || '<p>Ошибок фоновых задач пока нет.</p>';
         $('#notice').hidden = true;
     } catch (error) {
@@ -287,7 +339,8 @@ function showService(id) {
         targets: service.targets.map(target => service.target_names[target] ? service.target_names[target] + ' | ' + target : target).join('\n')
     } : {
         period: 120,
-        timeout: 15,
+        timeout: 120,
+        max_instances: 2,
         flag_regex: '[A-Z0-9]{31}='
     });
     $('#service-dialog').showModal();
@@ -391,7 +444,7 @@ $('#script-code').onkeydown = event => {
 async function runDetails(id) {
     const row = await api('runs/' + id);
     $('#detail-title').textContent = `${row.script_name} · ${row.team_name || row.target}${row.service_name ? ' · ' + row.service_name : ''}`;
-    $('#detail-content').innerHTML = `<p>${ago(row.started)} · ${badge(row.status)} · exit ${escapeHTML(row.exit_code)}</p><h3>Найденные флаги</h3>${table(['Флаг','Находка','Сдача'],row.flags.map(flag=>`<tr><td class="code"><button class="link" data-flag="${escapeHTML(flag.flag)}">${escapeHTML(flag.flag)}</button></td><td>${flag.duplicate?'Повторная':'Новая'}</td><td>${badge(flag.status)} ${escapeHTML(flag.response)}</td></tr>`))}<details open><summary>Вывод stdout и stderr</summary><pre>${escapeHTML(row.output || 'Вывода пока нет')}</pre></details>`;
+    $('#detail-content').innerHTML = `<p class="${row.is_own ? 'own-count' : ''}">${row.is_own ? 'Наша команда, без сдачи жюри · ' : ''}${ago(row.started)} · ${badge(row.status)} · exit ${escapeHTML(row.exit_code)}</p><h3>Найденные флаги</h3>${table(['Флаг','Находка','Сдача'],row.flags.map(flag=>`<tr class="${flag.is_own ? 'own-row' : ''}"><td class="code">${flag.is_own ? escapeHTML(flag.flag) : `<button class="link" data-flag="${escapeHTML(flag.flag)}">${escapeHTML(flag.flag)}</button>`}</td><td>${flag.duplicate?'Повторная':'Новая'}</td><td>${badge(flag.status)} ${escapeHTML(flag.response)}</td></tr>`))}<details open><summary>Вывод stdout и stderr</summary><pre>${escapeHTML(row.output || 'Вывода пока нет')}</pre></details>`;
     if (!$('#detail-dialog').open) $('#detail-dialog').showModal();
 }
 async function flagDetails(flag) {
@@ -429,14 +482,16 @@ document.addEventListener('click', async event => {
         }
         const data = button.dataset;
         if (data.tab) {
-            currentTab = data.tab;
-            document.querySelectorAll('.tab').forEach(tab => tab.hidden = tab.id !== currentTab);
-            document.querySelectorAll('[data-tab]').forEach(item => item.classList.toggle('selected', item === button));
-            $('#title').textContent = button.textContent;
-            if (currentTab === 'settings') await loadSettings();
-            await refresh();
+            await openTab(data.tab);
         }
+        if (data.openService) { selectedService = +data.openService; scriptPage = 0; renderServices(); }
         if (data.serviceEdit) showService(+data.serviceEdit);
+        if (data.ownService || data.ownScript) {
+            $('#own-service').value = data.ownService || '';
+            $('#own-script').value = data.ownScript || '';
+            ownOffset = 0;
+            await openTab('own');
+        }
         if (data.addScript) await showScript(+data.addScript);
         if (data.editScript) await showScript(null, +data.editScript);
         if (data.start || data.stop) {
@@ -452,7 +507,7 @@ document.addEventListener('click', async event => {
             $('#history-script').value = data.history || '';
             $('#history-service').value = data.serviceHistory || '';
             runOffset = 0;
-            await refreshRuns();
+            await openTab('history');
             $('#runs').scrollIntoView({
                 behavior: 'smooth'
             });
@@ -465,7 +520,11 @@ document.addEventListener('click', async event => {
         notice(error);
     }
 });
-$('#add-service').onclick = () => showService();
+$('#add-service').onclick = () => selectedService ? showScript(selectedService) : showService();
+$('#back-services').onclick = () => { selectedService = null; renderServices(); };
+$('#show-archive').onclick = () => { archiveView = !archiveView; servicePage = 0; renderServices(); };
+$('#services-prev').onclick = () => { if (selectedService) scriptPage--; else servicePage--; renderServices(); };
+$('#services-next').onclick = () => { if (selectedService) scriptPage++; else servicePage++; renderServices(); };
 $('#script-file').onchange = async event => {
     const file = event.target.files[0];
     if (!file) return;
@@ -480,6 +539,7 @@ for (const kind of ['service']) {
             data = Object.fromEntries(new FormData(form)),
             id = data.id;
         delete data.id;
+        data.archived = form.elements.archived.checked;
         try {
             await api(`${kind}s${id?'/'+id:''}`, id ? 'PUT' : 'POST', data);
             form.closest('dialog').close();
@@ -540,22 +600,25 @@ $('#flag-find').onclick = () => {
     refreshFlags().catch(notice);
 };
 $('#runs-prev').onclick = () => {
-    runOffset = Math.max(0, runOffset - 30);
+    runOffset = Math.max(0, runOffset - TABLE_PAGE_SIZE);
     refreshRuns().catch(notice);
 };
 $('#runs-next').onclick = () => {
-    runOffset += 30;
+    runOffset += TABLE_PAGE_SIZE;
     refreshRuns().catch(notice);
 };
 $('#flags-prev').onclick = () => {
-    flagOffset = Math.max(0, flagOffset - 30);
+    flagOffset = Math.max(0, flagOffset - TABLE_PAGE_SIZE);
     refreshFlags().catch(notice);
 };
 $('#flags-next').onclick = () => {
-    flagOffset += 30;
+    flagOffset += TABLE_PAGE_SIZE;
     refreshFlags().catch(notice);
 };
-$('#window').onchange = refresh;
+$('#own-service').onchange = $('#own-script').onchange = () => { ownOffset=0; refreshOwn().catch(notice); };
+$('#own-prev').onclick = () => { ownOffset=Math.max(0,ownOffset-TABLE_PAGE_SIZE); refreshOwn().catch(notice); };
+$('#own-next').onclick = () => { ownOffset+=TABLE_PAGE_SIZE; refreshOwn().catch(notice); };
+$('#window').onchange = () => { ownOffset=0; refresh(); };
 refresh();
 setInterval(refresh, 5000);
 setInterval(() => {

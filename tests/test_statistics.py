@@ -136,6 +136,99 @@ class StatisticsTest(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
         self.assertIn('строка', bad.get_json()['error'])
 
+    def test_archive_stops_scripts_and_preserves_history(self):
+        os.environ['FARM_TOKEN'] = 'test-token'
+        from farm.app import app
+        client = app.test_client()
+        headers = {'X-Token':'test-token'}
+        self.seed()
+        before = snapshot(300)['lifetime']
+        value = {'name':'archived', 'targets':['127.0.0.1:48764'], 'flag_regex':'FLAG',
+                 'period':30, 'timeout':120, 'max_instances':2, 'archived':True}
+        response = client.put('/api/v1/services/1', headers=headers, json=value)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(client.post('/api/v1/scripts/1/start', headers=headers).status_code, 400)
+        self.assertFalse(storage.rows('SELECT enabled FROM scripts WHERE id=1')[0]['enabled'])
+        self.assertEqual(snapshot(300)['lifetime'], before)
+        value['archived'] = False
+        self.assertEqual(client.put('/api/v1/services/1', headers=headers, json=value).status_code, 200)
+        self.assertEqual(client.post('/api/v1/scripts/1/start', headers=headers).status_code, 200)
+
+    def test_script_parallelism_overrides_and_running_state(self):
+        os.environ['FARM_TOKEN'] = 'test-token'
+        from farm.app import app, engine
+        client = app.test_client()
+        headers = {'X-Token':'test-token'}
+        response = client.put('/api/v1/scripts/1', headers=headers, json={
+            'service_id':1, 'name':'get.py', 'code':'import sys\nprint(sys.argv[1])', 'max_instances':3})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(client.get('/api/v1/scripts/1', headers=headers).get_json()['max_instances'], 3)
+        import time
+        with patch.object(engine, 'active', {1}), patch.object(engine, 'instance_counts', {1:2}), \
+             patch.object(engine, 'started_batches', {'batch':(1,time.time()-70)}):
+            state = client.get('/api/v1/scripts/1', headers=headers).get_json()
+            self.assertEqual(state['running_instances'], 2)
+            self.assertTrue(state['long_running'])
+            self.assertGreaterEqual(state['running_seconds'], 70)
+
+    def test_own_flags_are_separate_from_jury_queue(self):
+        os.environ['FARM_TOKEN'] = 'test-token'
+        from farm.app import app
+        client = app.test_client()
+        headers = {'X-Token':'test-token'}
+        with storage.connect() as db:
+            db.execute("UPDATE services SET own_target='127.0.0.1:48767' WHERE id=1")
+        response = client.post('/api/v1/flags', headers=headers, json=[
+            {'flag':'SELF_A','script_id':1,'target':'127.0.0.1:48767'},
+            {'flag':'SELF_A','target':'127.0.0.1:48767'},
+            {'flag':'OPPONENT','script_id':1,'target':'127.0.0.1:48764'}])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {'found':3,'fresh':1,'duplicates':0,'own':2})
+        self.assertEqual([row['flag'] for row in storage.rows('SELECT flag FROM flags')], ['OPPONENT'])
+        self.assertEqual(storage.rows('SELECT * FROM attempts'), [])
+        result = client.get('/api/v1/own-findings?window=300&service_id=1', headers=headers).get_json()
+        self.assertEqual((result['total'], result['unique_flags']), (2,1))
+        self.assertEqual(result['items'][0]['team_name'], 'Наша команда')
+        self.assertEqual(snapshot(300)['own_services'][0]['unique_flags'], 1)
+        self.assertEqual(snapshot(300)['lifetime']['found'], 1)
+        # Same text found on an opponent remains an independent eligible discovery.
+        self.assertEqual(storage.ingest(['SELF_A'],'get.py','opponent:80',1,1), 1)
+        with storage.connect() as db:
+            db.execute('UPDATE own_findings SET created=1')
+        self.assertEqual(client.get('/api/v1/own-findings?window=300', headers=headers).get_json()['total'], 0)
+        self.assertEqual(snapshot(300)['own_services'], [])
+
+    def test_own_run_details_and_snapshot_survive_target_change(self):
+        os.environ['FARM_TOKEN'] = 'test-token'
+        from farm.app import app
+        client = app.test_client()
+        headers = {'X-Token':'test-token'}
+        with storage.connect() as db:
+            run = db.execute("INSERT INTO runs(script_id,service_id,script_name,target,started,status) VALUES(1,1,'get.py','own:80',1,'OK')").lastrowid
+        storage.ingest(['SELF_A','SELF_B'],'get.py','own:80',1,1,run,is_own=True)
+        detail = client.get('/api/v1/runs/'+str(run), headers=headers).get_json()
+        self.assertEqual(detail['found'], 2)
+        self.assertEqual(detail['is_own'], 1)
+        self.assertTrue(all(row['status']=='OWN' and row['attempts']==0 for row in detail['flags']))
+        self.assertEqual(storage.rows('SELECT * FROM flags'), [])
+
+    def test_own_target_validation_and_preservation(self):
+        os.environ['FARM_TOKEN'] = 'test-token'
+        from farm.app import app
+        client = app.test_client()
+        headers = {'X-Token':'test-token'}
+        value = {'name':'test', 'targets':['opponent:80'], 'own_target':'[::1]:8080', 'flag_regex':'FLAG'}
+        self.assertEqual(client.put('/api/v1/services/1',headers=headers,json=value).status_code,200)
+        value.pop('own_target')
+        self.assertEqual(client.put('/api/v1/services/1',headers=headers,json=value).status_code,200)
+        self.assertEqual(storage.rows('SELECT own_target FROM services WHERE id=1')[0]['own_target'],'[::1]:8080')
+        for invalid in ('no-port','host:0','host:70000',None,'host :80'):
+            value['own_target']=invalid
+            self.assertEqual(client.put('/api/v1/services/1',headers=headers,json=value).status_code,400,invalid)
+        value['own_target']=''
+        value['max_instances']=1.5
+        self.assertEqual(client.put('/api/v1/services/1',headers=headers,json=value).status_code,400)
+
     def test_invalid_inputs_and_database_failure_are_controlled(self):
         os.environ['FARM_TOKEN'] = 'test-token'
         from farm.app import app

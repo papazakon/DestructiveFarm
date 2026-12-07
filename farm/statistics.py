@@ -59,4 +59,10 @@ def snapshot(window):
                 ((chosen.batch_id IS NOT NULL AND r.batch_id=chosen.batch_id) OR
                  (chosen.batch_id IS NULL AND r.id=chosen.id)) GROUP BY r.script_id''')]
         result['events'] = [dict(row) for row in db.execute('SELECT * FROM events ORDER BY id DESC LIMIT 10')]
+        result['own_services'] = [dict(row) for row in db.execute('''SELECT service_id,COUNT(*) AS found,
+            COUNT(DISTINCT flag) AS unique_flags,MAX(created) AS last_seen FROM own_findings
+            WHERE created>=? GROUP BY service_id''', (now-window,))]
+        result['own_scripts'] = [dict(row) for row in db.execute('''SELECT script_id,COUNT(*) AS found,
+            COUNT(DISTINCT flag) AS unique_flags,MAX(created) AS last_seen FROM own_findings
+            WHERE created>=? GROUP BY script_id''', (now-window,))]
         return result

@@ -61,6 +61,14 @@ def init():
         CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events (
             id INTEGER PRIMARY KEY, created REAL NOT NULL, message TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS own_findings (
+            id INTEGER PRIMARY KEY, flag TEXT NOT NULL, run_id INTEGER REFERENCES runs(id),
+            script_id INTEGER REFERENCES scripts(id), service_id INTEGER REFERENCES services(id),
+            script_name TEXT NOT NULL, target TEXT NOT NULL, team_name TEXT NOT NULL DEFAULT 'Наша команда',
+            created REAL NOT NULL, duplicate INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS own_time ON own_findings(created);
+        CREATE INDEX IF NOT EXISTS own_flag ON own_findings(flag);
+        CREATE INDEX IF NOT EXISTS own_run ON own_findings(run_id);
         CREATE INDEX IF NOT EXISTS discovery_time ON discoveries(created);
         CREATE INDEX IF NOT EXISTS discovery_script ON discoveries(script_id,created);
         CREATE INDEX IF NOT EXISTS run_script ON runs(script_id,started);
@@ -71,11 +79,14 @@ def init():
         CREATE INDEX IF NOT EXISTS discovery_service ON discoveries(service_id,created);
         ''')
         for table, columns in {
-            'runs': {'batch_id': 'TEXT', 'team_name': "TEXT NOT NULL DEFAULT ''"},
+            'runs': {'batch_id': 'TEXT', 'team_name': "TEXT NOT NULL DEFAULT ''", 'is_own':'INTEGER NOT NULL DEFAULT 0'},
             'flags': {'team_name': "TEXT NOT NULL DEFAULT ''"},
             'discoveries': {'team_name': "TEXT NOT NULL DEFAULT ''"},
+            'scripts': {'max_instances': 'INTEGER'},
             'services': {'created': 'REAL NOT NULL DEFAULT 0', 'updated': 'REAL NOT NULL DEFAULT 0',
-                         'target_names': "TEXT NOT NULL DEFAULT '{}'"},
+                         'target_names': "TEXT NOT NULL DEFAULT '{}'", 'archived': 'INTEGER NOT NULL DEFAULT 0',
+                         'own_target': "TEXT NOT NULL DEFAULT ''",
+                         'max_instances': 'INTEGER NOT NULL DEFAULT 2'},
         }.items():
             existing = {row['name'] for row in db.execute('PRAGMA table_info(' + table + ')')}
             for column, definition in columns.items():
@@ -98,10 +109,26 @@ def event(message):
         db.execute('INSERT INTO events(created,message) VALUES (?,?)', (time.time(), message[:4000]))
 
 
-def ingest(values, script_name, target, service_id=None, script_id=None, run_id=None, connection=None, team_name=''):
+def own_service(db, target):
+    return db.execute('SELECT id FROM services WHERE own_target=? AND own_target!=?', (target, '')).fetchone()
+
+
+def ingest(values, script_name, target, service_id=None, script_id=None, run_id=None, connection=None, team_name='', is_own=False):
     """Deduplication and provenance are committed in the same transaction."""
     fresh = 0
     with (connect() if connection is None else contextlib.nullcontext(connection)) as db:
+        own = own_service(db, target)
+        if is_own or own:
+            for flag in values:
+                duplicate = bool(db.execute('SELECT 1 FROM own_findings WHERE flag=? LIMIT 1', (flag,)).fetchone())
+                db.execute('''INSERT INTO own_findings
+                    (flag,run_id,script_id,service_id,script_name,target,team_name,created,duplicate)
+                    VALUES (?,?,?,?,?,?,?,?,?)''',
+                    (flag,run_id,script_id,service_id or (own['id'] if own else None),script_name,target,
+                     'Наша команда',time.time(),duplicate))
+            if run_id:
+                db.execute('UPDATE runs SET found=found+?,is_own=1,team_name=? WHERE id=?', (len(values),'Наша команда',run_id))
+            return 0
         for flag in values:
             cur = db.execute('INSERT OR IGNORE INTO flags(flag,script_name,target,service_id,created,team_name) VALUES (?,?,?,?,?,?)',
                              (flag, script_name, target, service_id, time.time(), team_name))

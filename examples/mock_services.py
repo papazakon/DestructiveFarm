@@ -19,16 +19,17 @@ def valid_flags(port, tick):
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path)
-        if path.path != '/flag' or self.server.server_port not in (48764, 48766):
+        if path.path != '/flag' or self.server.server_port not in (48764, 48766, 48767):
             self.send_error(404)
             return
         delay = parse_qs(path.query).get('delay', ['0'])[0]
         try:
-            time.sleep(min(2, max(0, float(delay))))
+            time.sleep(min(90, max(0, float(delay))))
         except ValueError:
             pass
         # Also include one invalid flag-shaped string for a visible rejection.
-        payload = '\n'.join(valid_flags(self.server.server_port, int(time.time() // 30)) + ['DEMO_' + '0' * 24])
+        payload = '\n'.join(valid_flags(self.server.server_port, int(time.time() // 30)) +
+                            ['DEMO_' + ('f' if self.server.server_port == 48767 else '0') * 24])
         self.send_response(200)
         self.end_headers()
         self.wfile.write(payload.encode())
@@ -63,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
-    for port in (48764, 48766):
+    for port in (48764, 48766, 48767):
         server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     ThreadingHTTPServer(('127.0.0.1', 48765), Handler).serve_forever()

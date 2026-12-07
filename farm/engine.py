@@ -55,6 +55,8 @@ class Engine:
         self.submitting = False
         self.heartbeat = 0
         self.event_loop = None
+        self.instance_counts = {}
+        self.started_batches = {}
 
     def start(self):
         threading.Thread(target=lambda: asyncio.run(self.loop()), daemon=True, name='farm-scheduler').start()
@@ -86,15 +88,26 @@ class Engine:
                 async with self.condition:
                     self.target_limit = config.get('runner_concurrency', 16)
                     self.condition.notify_all()
-                scripts = await asyncio.to_thread(store.rows, '''SELECT s.*,g.targets,g.target_names,
-                    g.flag_regex AS group_regex,g.period AS group_period,g.timeout AS group_timeout
-                    FROM scripts s JOIN services g ON s.service_id=g.id WHERE s.enabled=1''')
+                scripts = await asyncio.to_thread(store.rows, '''SELECT s.*,g.targets,g.target_names,g.own_target,
+                    g.flag_regex AS group_regex,g.period AS group_period,g.timeout AS group_timeout,
+                    g.max_instances AS group_max_instances
+                    FROM scripts s JOIN services g ON s.service_id=g.id WHERE s.enabled=1 AND g.archived=0''')
                 for script in scripts:
                     sid = script['id']
                     with self.lock:
-                        if sid in self.active or script['next_run'] > time.time() or len(self.active) >= 16:
+                        if self.instance_counts.get(sid, 0) >= (script['max_instances'] or script['group_max_instances']) or script['next_run'] > time.time() or sum(self.instance_counts.values()) >= 16:
                             continue
+                    def claim(script=script):
+                        now = time.time()
+                        with store.connect() as db:
+                            cursor = db.execute('UPDATE scripts SET next_run=? WHERE id=? AND enabled=1 AND next_run<=?',
+                                (now + (script['period'] or script['group_period']), script['id'], now))
+                            return cursor.rowcount == 1
+                    if not await asyncio.to_thread(claim):
+                        continue
+                    with self.lock:
                         self.active.add(sid)
+                        self.instance_counts[sid] = self.instance_counts.get(sid, 0) + 1
                         script['_generation'] = self.generations.get(sid, 0)
                     task = asyncio.create_task(self.run_batch(script))
                     tasks.add(task)
@@ -108,24 +121,27 @@ class Engine:
             await asyncio.sleep(.25)
 
     async def run_batch(self, script):
+        batch_id = uuid.uuid4().hex
+        with self.lock:
+            self.started_batches[batch_id] = (script['id'], time.time())
         try:
-            def schedule_next():
-                with store.connect() as db:
-                    db.execute('UPDATE scripts SET next_run=? WHERE id=?',
-                               (time.time() + (script['period'] or script['group_period']), script['id']))
-            await asyncio.to_thread(schedule_next)
             with tempfile.TemporaryDirectory(prefix='farm-') as directory:
                 path = Path(directory) / 'script.py'
                 path.write_text(script['code'], encoding='utf-8')
-                batch_id = uuid.uuid4().hex
-                await asyncio.gather(*(self.run_target(script, target, path, batch_id)
-                                       for target in json.loads(script['targets'])))
+                targets = json.loads(script['targets'])
+                if script['own_target'] and script['own_target'] not in targets:
+                    targets.append(script['own_target'])
+                await asyncio.gather(*(self.run_target(script, target, path, batch_id) for target in targets))
         except Exception as error:
             await asyncio.to_thread(store.event, f"Script {script['id']} failed: {error}")
             logging.exception('Batch failed')
         finally:
             with self.lock:
-                self.active.discard(script['id'])
+                self.started_batches.pop(batch_id, None)
+                self.instance_counts[script['id']] -= 1
+                if self.instance_counts[script['id']] == 0:
+                    self.instance_counts.pop(script['id'])
+                    self.active.discard(script['id'])
 
     async def run_target(self, script, target, path, batch_id):
         async with self.condition:
@@ -151,11 +167,12 @@ class Engine:
         def create_run():
             with store.connect() as db:
                 return db.execute('''INSERT INTO runs
-                    (script_id,service_id,script_name,target,started,status,batch_id)
-                    VALUES (?,?,?,?,?,'RUNNING',?)''',
-                    (script['id'], script['service_id'], script['name'], target, time.time(), batch_id)).lastrowid
+                    (script_id,service_id,script_name,target,started,status,batch_id,is_own)
+                    VALUES (?,?,?,?,?,'RUNNING',?,?)''',
+                    (script['id'], script['service_id'], script['name'], target, time.time(), batch_id,
+                     target == script['own_target'] or bool(store.own_service(db,target)))).lastrowid
         run_id = await asyncio.to_thread(create_run)
-        team_name = json.loads(script['target_names']).get(target, '')
+        team_name = 'Наша команда' if target == script['own_target'] else json.loads(script['target_names']).get(target, '')
         if team_name:
             def label_run():
                 with store.connect() as db:
@@ -216,7 +233,8 @@ class Engine:
                                           if match.end() > match.start()))
             values = await asyncio.to_thread(extract)
             await asyncio.to_thread(store.ingest, values, script['name'], target,
-                                    script['service_id'], script['id'], run_id, team_name=team_name)
+                                    script['service_id'], script['id'], run_id, team_name=team_name,
+                                    is_own=target == script['own_target'])
         except Exception as error:
             status = 'REGEX_ERROR'
             text += '\n' + str(error)
@@ -232,7 +250,10 @@ class Engine:
                     db.execute("UPDATE flags SET status='SKIPPED',response='Flag lifetime exceeded' WHERE status='QUEUED' AND created<?", (cutoff,))
             if config['protocol'] == 'disabled' or not config.get('submission_enabled', True):
                 return
-            queued = store.rows("SELECT * FROM flags WHERE status='QUEUED'")
+            with store.connect() as db:
+                db.execute("""UPDATE flags SET status='SKIPPED',response='Своя цель, отправка исключена'
+                    WHERE status='QUEUED' AND target IN (SELECT own_target FROM services WHERE own_target!='')""")
+                queued = [dict(row) for row in db.execute("SELECT * FROM flags WHERE status='QUEUED'")]
             groups = {}
             for row in queued:
                 groups.setdefault((row['script_name'], row['target']), []).append(row)
