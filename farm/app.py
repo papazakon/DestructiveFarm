@@ -12,7 +12,7 @@ from werkzeug.exceptions import HTTPException
 from farm import storage as store
 from farm.engine import Engine, ROOT, settings, split_target
 
-app = Flask(__name__, static_folder=str(ROOT / 'farm/web'))
+app = Flask(__name__, static_folder=str(ROOT / 'farm/web'), static_url_path='/static')
 app.config['MAX_CONTENT_LENGTH'] = 1024 * 1024
 engine = Engine()
 
