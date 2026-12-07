@@ -8,7 +8,7 @@ const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({
     "'": '&#39;'
 } [char]));
 const date = value => value ? new Date(value * 1000).toLocaleString('ru-RU') : '';
-const ago = value => value ? `<time title="${escapeHTML(date(value))}">${Math.max(0, Math.floor(Date.now() / 1000 - value))} с назад</time>` : 'Еще не запускался';
+const ago = value => value ? `<time data-seconds-since="${value}" title="${escapeHTML(date(value))}">${Math.max(0, Math.floor(Date.now() / 1000 - value))} с назад</time>` : 'Еще не запускался';
 const badge = value => `<span class="badge ${escapeHTML(value)}">${escapeHTML(value)}</span>`;
 let services = [],
     scripts = [],
@@ -558,3 +558,8 @@ $('#flags-next').onclick = () => {
 $('#window').onchange = refresh;
 refresh();
 setInterval(refresh, 5000);
+setInterval(() => {
+    for (const element of document.querySelectorAll('time[data-seconds-since]')) {
+        element.textContent = Math.max(0, Math.floor(Date.now() / 1000 - Number(element.dataset.secondsSince))) + ' с назад';
+    }
+}, 1000);
