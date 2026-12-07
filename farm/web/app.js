@@ -169,10 +169,10 @@ function ownBadge(kind, id) {
     return row ? `<button class="own-alert" data-own-${kind === 'services' ? 'service' : 'script'}="${id}" title="Наш флаг получен за выбранный период. Открыть находки">! Наши флаги: ${row.unique_flags}</button>` : '';
 }
 
-function toggleButton(script) {
+function toggleButton(script, archived = false) {
     const stopping = script.running && !script.enabled;
     const stop = script.enabled || stopping;
-    return `<button class="toggle ${stop ? 'stop' : 'start'}" data-${stop ? 'stop' : 'start'}="${script.id}" title="${stop ? 'Остановить' : 'Запустить'}" ${stopping ? 'disabled' : ''}>${stop ? '■' : '▶'}</button>`;
+    return `<button class="toggle ${stop ? 'stop' : 'start'}" data-${stop ? 'stop' : 'start'}="${script.id}" title="${archived ? 'Сервис в архиве' : stop ? 'Остановить' : 'Запустить'}" ${stopping || archived ? 'disabled' : ''}>${stop ? '■' : '▶'}</button>`;
 }
 
 function lastRun(script) {
@@ -184,8 +184,8 @@ function lastRun(script) {
     return `${ago(last.started)} · ${last.found} флаг.${last.own_found ? ` <span class="own-count">+ ${last.own_found} своих</span>` : ''} <button class="result-badge" data-run="${last.id}" title="Открыть результат и вывод">${badge(status)}</button>`;
 }
 
-function scriptRow(script) {
-    return `<div class="script"><div class="script-text"><div class="script-title">${escapeHTML(script.name)} ${ownBadge('scripts', script.id)} ${script.long_running ? `<span class="slow-warning" title="Обход выполняется ${Math.floor(script.running_seconds)} с, дольше периода. Допустимо до ${script.max_instances || script.group_max_instances} параллельных обходов.">!</span>` : ''} ${script.running_instances > 1 ? `<span class="badge RUNNING" title="Параллельных обходов">${script.running_instances}×</span>` : ''}</div><div class="script-meta">${lastRun(script)}</div></div>${acceptedCounter(lifetimeFor('scripts', script.id), 'data-script-stats', script.id)}<div class="actions">${toggleButton(script)}<button data-history="${script.id}">История</button><button data-edit-script="${script.id}">Код</button></div></div>`;
+function scriptRow(script, archived = false) {
+    return `<div class="script"><div class="script-text"><div class="script-title">${escapeHTML(script.name)} ${ownBadge('scripts', script.id)} ${script.long_running ? `<span class="slow-warning" title="Обход выполняется ${Math.floor(script.running_seconds)} с, дольше периода. Допустимо до ${script.max_instances || script.group_max_instances} параллельных обходов.">!</span>` : ''} ${script.running_instances > 1 ? `<span class="badge RUNNING" title="Параллельных обходов">${script.running_instances}×</span>` : ''}</div><div class="script-meta">${lastRun(script)}</div></div>${acceptedCounter(lifetimeFor('scripts', script.id), 'data-script-stats', script.id)}<div class="actions">${toggleButton(script, archived)}<button data-history="${script.id}">История</button><button data-edit-script="${script.id}">Код</button></div></div>`;
 }
 
 function renderServices() {
@@ -218,7 +218,7 @@ function renderServices() {
         if (open) scriptPage = Math.min(scriptPage, scriptPages - 1);
         const scriptVisible = serviceScripts.slice(scriptPage * SERVICE_PAGE_SIZE, (scriptPage + 1) * SERVICE_PAGE_SIZE);
         const stop = serviceScripts.some(script => script.enabled || script.running);
-        const expanded = open ? `<div class="service-expanded"><div class="actions service-tools"><button data-service-edit="${service.id}">Настройки</button><button data-service-history="${service.id}">История</button>${service.own_target ? `<button data-own-service="${service.id}">Наши флаги</button>` : ''}<button class="primary" data-add-script="${service.id}">+ Скрипт</button></div><div class="script-list">${scriptVisible.map(scriptRow).join('') || '<div class="empty">Добавь Python-файл или вставь код.</div>'}</div>${scriptPages > 1 ? `<div class="toolbar pager inline-pager"><button data-script-prev="${service.id}" ${scriptPage === 0 ? 'disabled' : ''}>Назад</button><span>${scriptPage + 1} / ${scriptPages}</span><button data-script-next="${service.id}" ${scriptPage + 1 >= scriptPages ? 'disabled' : ''}>Далее</button></div>` : ''}</div>` : '';
+        const expanded = open ? `<div class="service-expanded"><div class="actions service-tools"><button data-service-edit="${service.id}">Настройки</button><button data-service-history="${service.id}">История</button>${service.own_target ? `<button data-own-service="${service.id}">Наши флаги</button>` : ''}<button class="primary" data-add-script="${service.id}">+ Скрипт</button></div><div class="script-list">${scriptVisible.map(script => scriptRow(script, service.archived)).join('') || '<div class="empty">Добавь Python-файл или вставь код.</div>'}</div>${scriptPages > 1 ? `<div class="toolbar pager inline-pager"><button data-script-prev="${service.id}" ${scriptPage === 0 ? 'disabled' : ''}>Назад</button><span>${scriptPage + 1} / ${scriptPages}</span><button data-script-next="${service.id}" ${scriptPage + 1 >= scriptPages ? 'disabled' : ''}>Далее</button></div>` : ''}</div>` : '';
         return `<article class="service ${open ? 'expanded' : ''}"><div class="service-summary"><div class="service-text"><button class="service-open" data-open-service="${service.id}" title="${open ? 'Свернуть' : 'Развернуть'} ${escapeHTML(service.name)}"><span class="disclosure">${open ? '▾' : '▸'}</span>${escapeHTML(service.name)}</button>${ownBadge('services', service.id)}</div>${acceptedCounter(lifetimeFor('services', service.id), 'data-service-stats', service.id)}<div class="actions"><button data-service-edit="${service.id}" title="Настройки сервиса">⚙</button><button data-service-${stop ? 'stop' : 'start'}="${service.id}" class="toggle ${stop ? 'stop' : 'start'}" title="${stop ? 'Остановить все скрипты' : 'Запустить все скрипты'}" ${service.archived ? 'disabled' : ''}>${stop ? '■' : '▶'}</button></div></div>${expanded}</article>`;
     }).join('') || '<div class="empty">Сервисов пока нет.</div>';
     $('#services-page').textContent = `${servicePage + 1} / ${pages}`;
