@@ -448,7 +448,7 @@ def launch_sploit(args, team_name, team_addr, attack_no, flag_format):
         kernel32.SetConsoleCtrlHandler(win_ignore_ctrl_c, True)
     proc = subprocess.Popen(command,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            bufsize=1, close_fds=need_close_fds, env=env)
+                            bufsize=0, close_fds=need_close_fds, env=env)
     if os_windows:
         kernel32.SetConsoleCtrlHandler(win_ignore_ctrl_c, False)
 

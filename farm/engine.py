@@ -39,6 +39,7 @@ class Engine:
         self.processes = {}
         self.pending = set()
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=16)
+        self.process_slots = threading.BoundedSemaphore(8)
         self.last_submit = 0
         self.submitting = False
         self.heartbeat = 0
@@ -98,6 +99,10 @@ class Engine:
                 self.active.discard(script['id'])
 
     def run_target(self, script, target, path):
+        with self.process_slots:
+            self.run_target_process(script, target, path)
+
+    def run_target_process(self, script, target, path):
         with self.lock:
             enabled = store.rows('SELECT enabled FROM scripts WHERE id=?', (script['id'],))
             if not enabled or not enabled[0]['enabled']:

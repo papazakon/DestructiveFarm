@@ -64,7 +64,7 @@ recover() {
 }
 docker run -d --name destructive-farm --restart unless-stopped --network host \
     --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --memory 2g --pids-limit 256 --tmpfs /tmp:rw,size=512m,uid=10001,gid=10001,mode=1777 \
+    --memory 3g --pids-limit 256 --tmpfs /tmp:rw,size=512m,uid=10001,gid=10001,mode=1777 \
     --env-file "$BASE/farm.env" -v "$BASE/data:/data" \
     --health-cmd "python -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:$PORT/healthz\")'" \
     --health-interval 30s --health-timeout 5s --health-retries 3 destructive-farm:next || recover

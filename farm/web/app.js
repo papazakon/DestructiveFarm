@@ -83,8 +83,11 @@ function fillForm(form, data) {
 
 function choices(select, items, all) {
     const value = select.value;
-    select.innerHTML = `<option value="">${all}</option>` + items.map(item => `<option value="${item.id}">${escapeHTML(item.name)}</option>`).join('');
-    select.value = value;
+    const options = `<option value="">${all}</option>` + items.map(item => `<option value="${item.id}">${escapeHTML(item.name)}</option>`).join('');
+    if (select.innerHTML !== options) {
+        select.innerHTML = options;
+        select.value = value;
+    }
 }
 
 function sumFor(scriptId, serviceId) {
@@ -102,18 +105,22 @@ function sumFor(scriptId, serviceId) {
 
 function renderServices() {
     const expandedServices = new Set([...document.querySelectorAll('#services details[open]')].map(item => item.dataset.service));
+    const existingScriptLists = new Set([...document.querySelectorAll('#services details[data-scripts]')].map(item => item.dataset.service));
     choices($('#history-service'), services, 'Все сервисы');
     choices($('#flag-service'), services, 'Все сервисы');
     choices($('#history-script'), scripts, 'Все скрипты');
     $('#services').innerHTML = services.length ? services.map(service => {
         const stats = sumFor(null, service.id);
         const members = scripts.filter(script => script.service_id === service.id);
+        const listKey = 'scripts-' + service.id;
+        const listOpen = expandedServices.has(listKey) || (!existingScriptLists.has(listKey) && service.id === services[0].id);
         return `<article class="service"><header><div><h3>${escapeHTML(service.name)}</h3><div class="script-meta">${service.targets.length} целей · период ${service.period} с · таймаут ${service.timeout} с · ${stats.fresh} новых / ${stats.duplicates} повторных</div></div><div class="actions"><button data-service-edit="${service.id}">Настройки</button><button data-service-history="${service.id}">История</button><button data-service-start="${service.id}" class="start" title="Запустить все скрипты сервиса">▶ Все</button><button data-service-stop="${service.id}" class="stop" title="Остановить все скрипты сервиса">■ Все</button><button data-add-script="${service.id}" class="primary">+ Скрипт</button></div></header>
         <details data-service="${service.id}" ${expandedServices.has(String(service.id)) ? 'open' : ''}><summary>Цели и формат флага</summary><pre>${escapeHTML(service.targets.join('\n'))}</pre><pre>${escapeHTML(service.flag_regex)}</pre></details>
+        <details data-scripts data-service="${listKey}" ${listOpen ? 'open' : ''}><summary>Скрипты (${members.length}) · включено ${members.filter(script => script.enabled).length}</summary>
         ${members.length ? members.map(script=>{
             const stat = sumFor(script.id);
             return `<div class="script"><div><div class="script-title">${escapeHTML(script.name)} ${badge(script.running ? 'RUNNING' : script.enabled ? 'SCHEDULED' : 'STOPPED')}</div><div class="script-meta">За выбранное время ${stat.fresh} новых · ${stat.duplicates} повторных · период ${script.period || service.period} с · таймаут ${script.timeout || service.timeout} с<br>Создан ${date(script.created)} · изменен ${date(script.updated)}${script.enabled ? ' · следующий обход ' + date(script.next_run) : ''}</div></div><div class="actions"><button class="start" data-start="${script.id}" title="Включить периодические запуски">▶</button><button class="stop" data-stop="${script.id}" title="Остановить процессы и расписание">■</button><button data-history="${script.id}">История</button><button data-edit-script="${script.id}">Код и настройки</button></div></div>`;
-        }).join('') : '<p class="muted">Добавь Python-файл или вставь код для этого сервиса.</p>'}</article>`;
+        }).join('') : '<p class="muted">Добавь Python-файл или вставь код для этого сервиса.</p>'}</details></article>`;
     }).join('') : '<div class="panel empty">Добавь сервис, укажи его цели и формат флага, затем загрузи скрипт.</div>';
 }
 async function refreshRuns() {
