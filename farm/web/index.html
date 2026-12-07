@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="ru">
+ <head>
+  <meta charset="utf-8"/>
+  <meta content="width=device-width,initial-scale=1" name="viewport"/>
+  <title>
+   DestructiveFarm · Control
+  </title>
+  <link href="/static/app.css" rel="stylesheet"/>
+  <script defer="" src="/static/app.js">
+  </script>
+ </head>
+ <body>
+  <aside>
+   <a class="brand" href="/">
+    Destructive
+    <span>
+     Farm
+    </span>
+   </a>
+   <p class="muted">
+    CTF control room
+   </p>
+   <nav>
+    <button class="selected" data-tab="scripts">
+     Сервисы и скрипты
+    </button>
+    <button data-tab="flags">
+     Флаги и сдача
+    </button>
+    <button data-tab="settings">
+     Протокол жюри
+    </button>
+   </nav>
+   <div class="sidebar-bottom">
+    <a href="/api/v1/backup">
+     Скачать резервную копию
+    </a>
+    <p class="muted" id="heartbeat">
+    </p>
+   </div>
+  </aside>
+  <main>
+   <header>
+    <div>
+     <h1 id="title">
+      Сервисы и скрипты
+     </h1>
+     <p class="muted">
+      Запуски, находки и ответы жюри
+     </p>
+    </div>
+    <label>
+     Окно статистики
+     <select id="window">
+      <option value="60">
+       1 минута
+      </option>
+      <option selected="" value="300">
+       5 минут
+      </option>
+      <option value="900">
+       15 минут
+      </option>
+      <option value="3600">
+       1 час
+      </option>
+      <option value="86400">
+       24 часа
+      </option>
+     </select>
+    </label>
+   </header>
+   <div hidden="" id="notice" role="status">
+   </div>
+   <section class="metrics" id="totals">
+   </section>
+   <section class="tab" id="scripts">
+    <div class="toolbar">
+     <h2>
+      Сервисы
+     </h2>
+     <button class="primary" id="add-service">
+      + Добавить сервис
+     </button>
+    </div>
+    <div id="services">
+    </div>
+    <section class="panel">
+     <div class="toolbar">
+      <h2>
+       История запусков
+      </h2>
+      <div class="filters">
+       <select id="history-service">
+        <option value="">
+         Все сервисы
+        </option>
+       </select>
+       <select id="history-script">
+        <option value="">
+         Все скрипты
+        </option>
+       </select>
+       <label class="inline">
+        <input id="only-flags" type="checkbox"/>
+        Только с флагами
+       </label>
+      </div>
+     </div>
+     <div id="runs">
+     </div>
+     <div class="toolbar">
+      <button id="runs-prev">
+       Назад
+      </button>
+      <span id="runs-page">
+      </span>
+      <button id="runs-next">
+       Далее
+      </button>
+     </div>
+    </section>
+   </section>
+   <section class="tab" hidden="" id="flags">
+    <section class="panel">
+     <div class="toolbar">
+      <h2>
+       Очередь и вердикты
+      </h2>
+      <button id="manual">
+       Добавить флаги
+      </button>
+     </div>
+     <div class="filters">
+      <select id="flag-status">
+       <option value="">
+        Все статусы
+       </option>
+       <option>
+        QUEUED
+       </option>
+       <option>
+        ACCEPTED
+       </option>
+       <option>
+        REJECTED
+       </option>
+       <option>
+        SKIPPED
+       </option>
+      </select>
+      <select id="flag-service">
+       <option value="">
+        Все сервисы
+       </option>
+      </select>
+      <input id="flag-search" placeholder="Флаг или ответ жюри"/>
+      <button id="flag-find">
+       Найти
+      </button>
+     </div>
+     <div id="flag-list">
+     </div>
+     <div class="toolbar">
+      <button id="flags-prev">
+       Назад
+      </button>
+      <span id="flags-page">
+      </span>
+      <button id="flags-next">
+       Далее
+      </button>
+     </div>
+    </section>
+   </section>
+   <section class="tab" hidden="" id="settings">
+    <form class="panel" id="settings-form">
+     <h2>
+      Сдача флагов
+     </h2>
+     <p class="muted">
+      Очередь общая для серверных скриптов и внешних клиентов. Неизвестный ответ или сбой оставляет флаг в очереди до истечения срока.
+     </p>
+     <div class="grid">
+      <label>
+       Протокол
+       <select id="protocol" name="protocol">
+        <option value="disabled">
+         Сдача приостановлена
+        </option>
+        <option value="ructf_tcp">
+         RuCTF TCP
+        </option>
+        <option value="ructf_http">
+         RuCTF HTTP
+        </option>
+        <option value="forcad_tcp">
+         ForcAD TCP
+        </option>
+        <option value="volgactf">
+         VolgaCTF / Themis
+        </option>
+        <option value="custom">
+         Свой Python-адаптер
+        </option>
+       </select>
+      </label>
+      <label>
+       Интервал сдачи, с
+       <input min="1" name="submit_period" required="" type="number"/>
+      </label>
+      <label>
+       Флагов за отправку
+       <input max="1000" min="1" name="submit_limit" required="" type="number"/>
+      </label>
+      <label>
+       Срок ожидания в очереди, с
+       <input min="1" name="flag_lifetime" required="" type="number"/>
+      </label>
+     </div>
+     <label>
+      Параметры адаптера, JSON
+      <textarea id="protocol-config" name="config" rows="8" spellcheck="false"></textarea>
+     </label>
+     <p class="muted" id="protocol-hint">
+     </p>
+     <details id="custom-details">
+      <summary>
+       Код своего адаптера
+      </summary>
+      <p class="muted">
+       Контракт submit_flags(flags, config). Возвращай SubmitResult для каждого флага. Код выполняется с правами процесса фермы. Загружай код команды, которому доверяешь.
+      </p>
+      <label>
+       Python-код
+       <textarea name="custom_code" rows="16" spellcheck="false"></textarea>
+      </label>
+     </details>
+     <button class="primary">
+      Сохранить настройки
+     </button>
+     <p id="settings-result" role="status">
+     </p>
+    </form>
+    <section class="panel">
+     <h2>
+      Состояние фоновых задач
+     </h2>
+     <div id="events">
+     </div>
+    </section>
+   </section>
+  </main>
+  <dialog id="service-dialog">
+   <form id="service-form">
+    <div class="toolbar">
+     <h2>
+      Настройки сервиса
+     </h2>
+     <button class="close" type="button">
+      Закрыть
+     </button>
+    </div>
+    <input name="id" type="hidden"/>
+    <label>
+     Название
+     <input maxlength="120" name="name" placeholder="Например, Notes" required=""/>
+    </label>
+    <label>
+     Цели, по одной host:port на строке
+     <textarea name="targets" placeholder="10.10.1.1:8080
+10.10.2.1:8080
+[fd00::1]:8080" required="" rows="7"></textarea>
+    </label>
+    <label>
+     Регулярное выражение флага
+     <input name="flag_regex" placeholder="[A-Z0-9]{31}=" required="" spellcheck="false"/>
+    </label>
+    <div class="grid">
+     <label>
+      Период запуска, с
+      <input min="1" name="period" required="" type="number" value="120"/>
+     </label>
+     <label>
+      Таймаут одной цели, с
+      <input max="300" min="1" name="timeout" required="" type="number" value="15"/>
+     </label>
+    </div>
+    <p class="muted">
+     Скрипты наследуют эти значения. Период определяет частоту обхода списка, таймаут ограничивает один процесс.
+    </p>
+    <button class="primary">
+     Сохранить сервис
+    </button>
+    <p class="form-error" role="alert">
+    </p>
+   </form>
+  </dialog>
+  <dialog id="script-dialog">
+   <form id="script-form">
+    <div class="toolbar">
+     <h2>
+      Python-скрипт
+     </h2>
+     <button class="close" type="button">
+      Закрыть
+     </button>
+    </div>
+    <input name="id" type="hidden"/>
+    <input name="service_id" type="hidden"/>
+    <label>
+     Название
+     <input maxlength="120" name="name" required=""/>
+    </label>
+    <label>
+     Загрузить .py
+     <input accept=".py,text/x-python" id="script-file" type="file"/>
+    </label>
+    <label>
+     Код
+     <textarea name="code" required="" rows="15" spellcheck="false"></textarea>
+    </label>
+    <p class="muted">
+     Аргументы sys.argv[1] = host, sys.argv[2] = port. Окружение FARM_TARGET, FARM_HOST, FARM_PORT, FARM_FLAG_REGEX. Печатай флаги в stdout.
+    </p>
+    <details>
+     <summary>
+      Переопределить настройки сервиса
+     </summary>
+     <label>
+      Регулярка флага
+      <input name="flag_regex" placeholder="Наследовать от сервиса" spellcheck="false"/>
+     </label>
+     <div class="grid">
+      <label>
+       Период, с
+       <input min="1" name="period" placeholder="Наследовать" type="number"/>
+      </label>
+      <label>
+       Таймаут, с
+       <input max="300" min="1" name="timeout" placeholder="Наследовать" type="number"/>
+      </label>
+     </div>
+    </details>
+    <button class="primary">
+     Сохранить скрипт
+    </button>
+    <p class="form-error" role="alert">
+    </p>
+   </form>
+  </dialog>
+  <dialog id="detail-dialog">
+   <div class="toolbar">
+    <h2 id="detail-title">
+     Детали
+    </h2>
+    <button class="close">
+     Закрыть
+    </button>
+   </div>
+   <div id="detail-content">
+   </div>
+  </dialog>
+  <dialog id="manual-dialog">
+   <form id="manual-form">
+    <div class="toolbar">
+     <h2>
+      Добавить готовые флаги
+     </h2>
+     <button class="close" type="button">
+      Закрыть
+     </button>
+    </div>
+    <label>
+     Флаги, один на строку
+     <textarea name="flags" required="" rows="10"></textarea>
+    </label>
+    <button class="primary">
+     В очередь
+    </button>
+    <p class="form-error">
+    </p>
+   </form>
+  </dialog>
+ </body>
+</html>

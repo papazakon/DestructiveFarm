@@ -1,4 +1,7 @@
 flags.sqlite
+data/
+*.sqlite*
+*.env
 
 .idea
 

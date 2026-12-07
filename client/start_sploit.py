@@ -76,6 +76,8 @@ def parse_args():
     parser = argparse.ArgumentParser(description='Run a sploit on all teams in a loop',
                                      formatter_class=argparse.ArgumentDefaultsHelpFormatter)
 
+    parser.add_argument('--service-id', type=int, help='Service group on an enhanced farm server')
+    parser.add_argument('--split-target', action='store_true', help='Pass host and port as separate arguments')
     parser.add_argument('sploit',
                         help="Sploit executable (should take a victim's host as the first argument)")
     parser.add_argument('-u', '--server-url', metavar='URL',
@@ -238,7 +240,10 @@ SERVER_TIMEOUT = 5
 
 
 def get_config(args):
-    req = Request(urljoin(args.server_url, '/api/get_config'))
+    url = urljoin(args.server_url, '/api/get_config')
+    if args.service_id is not None:
+        url += '?service_id=' + str(args.service_id)
+    req = Request(url)
     if args.token is not None:
         req.add_header('X-Token', args.token)
     with urlopen(req, timeout=SERVER_TIMEOUT) as conn:
@@ -366,7 +371,7 @@ def process_sploit_output(stream, args, team_name, flag_format, attack_no):
             line = line.decode(errors='replace')
             output_lines.append(line)
 
-            line_flags = set(flag_format.findall(line))
+            line_flags = {match.group(0) for match in flag_format.finditer(line)}
             if line_flags:
                 flag_storage.add(line_flags, team_name)
                 instance_flags |= line_flags
@@ -420,12 +425,20 @@ def launch_sploit(args, team_name, team_addr, attack_no, flag_format):
     # if the sploit's output is redirected to a pipe.
     env = os.environ.copy()
     env['PYTHONUNBUFFERED'] = '1'
+    env['FARM_FLAG_REGEX'] = flag_format.pattern
 
     command = [os.path.abspath(args.sploit)]
     if args.interpreter is not None:
         command = [args.interpreter] + command
     if team_addr is not None:
-        command.append(team_addr)
+        env['FARM_TARGET'] = team_addr
+        if args.split_target:
+            host, port = team_addr.rsplit(':', 1)
+            host = host.strip('[]')
+            command.extend([host, port])
+            env['FARM_HOST'], env['FARM_PORT'] = host, port
+        else:
+            command.append(team_addr)
     need_close_fds = (not os_windows)
 
     if os_windows:

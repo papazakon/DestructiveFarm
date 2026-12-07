@@ -1,0 +1,6 @@
+.git
+data
+work
+__pycache__
+*.sqlite*
+*.env

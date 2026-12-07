@@ -1,47 +1,125 @@
-Destructive Farm
-================
+# DestructiveFarm Control
 
-<p align="center">
-    Language: <b>English</b> | <a href="https://github.com/DestructiveVoice/DestructiveFarm/blob/master/docs/ru/index.md">Русский</a>
-</p>
+CTF-ферма с серверным запуском Python-скриптов, браузерной панелью и HTTP API. Основана на [DestructiveVoice/DestructiveFarm](https://github.com/DestructiveVoice/DestructiveFarm). Исходный клиент и адаптеры жюри сохранены. Новая панель запускается через `python -m farm.app`.
 
-Exploit farm for attack-defense CTF competitions
+## Установка одной командой
 
-<p align="center">
-    <img src="https://github.com/borzunov/DestructiveFarm/blob/master/docs/images/farm_server_screenshot.png" width="700">
-</p>
+Ubuntu/Debian, root или sudo, свободный TCP-порт и доступ к GitHub, Docker Hub и PyPI.
 
-Read the [FAQ](docs/en/faq.md) if you want to know what attack-defense CTFs are, why you need this exploit farm for them, and why it has the architecture described below.
+```bash
+curl -fsSL https://raw.githubusercontent.com/papazakon/DestructiveFarm/master/install.sh | sudo bash -s -- --port 48763
+```
 
-## Components
+Открыть `http://SERVER_IP:48763`. Логин произвольный, пароль установщик генерирует и выводит при завершении. Пароль и API-токен хранятся на сервере в `/opt/destructive-farm/farm.env` с правами 600. Дополнительные аргументы `--repo URL`, `--ref BRANCH` и `--dir /opt/NAME`. Повтор той же команды обновляет проект, сохраняет данные и создает согласованный SQLite-бэкап. Запускай по одному экземпляру установщика.
 
-1. An **exploit** is a script that steals flags from some service of other teams. It is written by a participant during the competition and should accept the victim's host (IP address or domain) as the first command-line argument, attack them and print flags to stdout.
+```bash
+sudo cat /opt/destructive-farm/farm.env
+sudo docker logs --tail 100 destructive-farm
+sudo docker restart destructive-farm
+```
 
-    [Example](client/spl_example.py) | [More details](docs/en/exploit_format.md)
+Публичный HTTP передает пароль и токен открытым текстом. Для доступа через интернет используй HTTPS reverse proxy или SSH-туннель. Порт приложения задается через `FARM_PORT`, bind-адрес через `FARM_BIND`. Сетевой режим Docker host позволяет скриптам обращаться к CTF VPN и loopback-сервисам хоста.
 
-2. A **farm client** is a tool that periodically runs exploits to attack other teams and looks after their work. It is being run by a participant on their laptop after they've written an exploit.
+## Работа через браузер
 
-    The client is a one-file script [start_sploit.py](client/start_sploit.py) from this repository.
+1. Создай сервис на странице «Сервисы и скрипты». Укажи цели по одной `host:port` на строке, регулярку флага, период обхода и таймаут отдельной цели. Поддерживаются IPv4, DNS и `[IPv6]:port`. Для разных сервисов одной команды можно указать разные адреса и порты.
+2. Внутри сервиса добавь скрипт. Загрузи `.py` или вставь код. Дополнительные настройки позволяют переопределить регулярку, период и таймаут. Пустое значение наследуется от сервиса.
+3. Зеленая `▶` включает расписание. Красная `■` выключает расписание и завершает активные процессы. Кнопки «Все» управляют группой. Новый скрипт создается остановленным.
+4. В истории выбери сервис или скрипт, при желании включи «Только с флагами». Детали показывают цель, время, код завершения, вывод и найденные флаги с текущими вердиктами. Нажатие на флаг открывает историю его обнаружений и попыток сдачи.
+5. На странице «Протокол жюри» выбери встроенный адаптер или вставь свой Python-адаптер. Настройки применяются к следующей отправке. Изначально сдача приостановлена.
 
-    [More details](docs/en/farm_client.md)
+Счетчики находок используют выбранное окно статистики. «Новый» означает первую находку во всей базе. «Повторный» означает обнаружение уже известной строки. Локальный дубль в очередь повторно не добавляется. Ответ жюри `already submitted` сохраняется как вердикт попытки. `QUEUED` ожидает отправки или повтора, `ACCEPTED` принят, `REJECTED` отклонен, `SKIPPED` исключен по сроку ожидания. Срок очереди считается от первого обнаружения фермой.
 
-3. A **farm server** is a tool that collects flags from farm clients, sends them to the checksystem, monitors the usage of quotas and shows the stats about the accepted and rejected flags. It is being configured and run by a team's admin at the start of the competition. After that, team members can use a web interface (see the screenshot above) to watch the exploits' results and stats.
+## Формат Python-скрипта
 
-    The server is a Flask web service from the [server](server) directory of this repository.
+Отдельный Python-процесс запускается на каждую цель. `sys.argv[1]` содержит host без порта и без IPv6-скобок, `sys.argv[2]` содержит порт. Доступны переменные окружения `FARM_TARGET`, `FARM_HOST`, `FARM_PORT`, `FARM_FLAG_REGEX`, `FARM_SERVICE_ID`, `FARM_SCRIPT_ID`.
 
-    [More details](docs/en/farm_server.md)
+```python
+import os
+import sys
+import urllib.request
 
-<p align="center">
-    <img src="https://github.com/borzunov/DestructiveFarm/blob/master/docs/images/diagram_en.png" width="500"><br><br>
-    <i>The arrows display the flow of the flags</i>
-</p>
+host = sys.argv[1]
+port = int(sys.argv[2])
+flag_regex = os.environ['FARM_FLAG_REGEX']
+url_host = '[' + host + ']' if ':' in host else host
 
-## Future Plans
+with urllib.request.urlopen(f'http://{url_host}:{port}/flag', timeout=3) as response:
+    print(response.read().decode(), flush=True)
+```
 
-See the list [here](https://github.com/borzunov/DestructiveFarm/issues/1).
+Пример делает GET к тестовому сервису. Код сервиса, выбор пути, авторизация и разбор ответа определяются самим скриптом. Данные печатаются в stdout. Ферма применяет эффективную регулярку к stdout и stderr и берет полное совпадение, включая шаблоны с захватывающими группами. Несколько флагов можно печатать одной строкой. Одинаковые строки в одном запуске одной цели учитываются один раз. Флаги извлекаются после завершения или остановки процесса, поэтому выбирай подходящий таймаут. Сетевые запросы внутри скрипта также должны иметь таймаут.
 
-## Authors
+Шаблон флага берется из условий CTF и переносится в настройки сервиса. Ферма распознает строки по шаблону, итоговую валидность определяет жюри. Скрипту доступна регулярка, чтобы при необходимости самостоятельно разбирать ответы.
 
-Copyright &copy; 2017&ndash;2018 [Aleksandr Borzunov](https://github.com/borzunov)
+Зависимости приложения входят в образ. Для дополнительных Python-библиотек добавь их в `requirements.txt` и повтори установку. Сетевой `pip install` в загружаемых скриптах не предусмотрен.
 
-Inspired by the [Bay's farm](https://github.com/alexbers/exploit_farm).
+## HTTP API и Codex
+
+Контракт и примеры находятся в [docs/API.md](docs/API.md). Codex достаточно адреса фермы, API-токена и этой репы. API-токен передается в `X-Token` или `Authorization: Bearer TOKEN`. Загруженный через API скрипт сразу виден в браузере.
+
+```bash
+export FARM_URL=http://SERVER_IP:48763
+export FARM_TOKEN=TOKEN_FROM_SERVER
+curl -fsS "$FARM_URL/api/v1/services" -H "X-Token: $FARM_TOKEN"
+curl -fsS "$FARM_URL/api/v1/scripts" -H "X-Token: $FARM_TOKEN" \
+  -F service_id=1 -F name=demo_get.py -F file=@examples/demo_script.py
+curl -fsS -X POST "$FARM_URL/api/v1/scripts/1/start" -H "X-Token: $FARM_TOKEN"
+curl -fsS "$FARM_URL/api/v1/runs?script_id=1&only_flags=1" -H "X-Token: $FARM_TOKEN"
+```
+
+## Внешний клиент start_sploit.py
+
+Сохраняется отправка флагов с ноутбуков. Добавлен выбор сервиса и опция раздельной передачи host/port, совместимая с серверным контрактом.
+
+```bash
+python3 client/start_sploit.py examples/demo_script.py \
+  --interpreter python3 --split-target --service-id 1 \
+  -u http://SERVER_IP:48763 --token YOUR_TOKEN
+```
+
+Без `--split-target` первый аргумент скрипта остается строкой цели `host:port`. Без `--service-id` используется первая группа. Старый клиент тоже может отправлять флаги через `/api/post_flags` с `X-Token`. Внешние находки видны в истории флага с именем скрипта и команды, которое передал клиент. История локальных процессов ноутбука остается на ноутбуке. Клиент исключает повторы у себя до отправки, поэтому ферма видит только действительно переданные находки.
+
+## Протоколы жюри
+
+Встроены `ructf_tcp`, `ructf_http`, `forcad_tcp`, `volgactf`. Примеры полей конфигурации появляются при выборе протокола. RuCTF HTTP требует `SYSTEM_URL` и `SYSTEM_TOKEN`, ForcAD TCP требует `SYSTEM_HOST`, `SYSTEM_PORT`, `TEAM_TOKEN`. Контракты соревнований могут различаться, перед игрой проверь адрес, формат и ответы своего жюри.
+
+Свой адаптер вставляется на странице настроек. Функция `submit_flags(flags, config)` получает список объектов с полями `flag`, `sploit`, `team`, `time`, `status`, `checksystem_response`. В `config` передается JSON из формы. Имена `FlagStatus` и `SubmitResult` уже доступны.
+
+```python
+import requests
+
+def submit_flags(flags, config):
+    response = requests.post(config['url'], json=[f.flag for f in flags], timeout=5)
+    response.raise_for_status()
+    for row in response.json():
+        yield SubmitResult(row['flag'], FlagStatus[row['status']], row.get('message', ''))
+```
+
+Пример ответа `[{"flag":"...","status":"ACCEPTED","message":"accepted"}]`. Верни по результату на каждый флаг. При неизвестном ответе верни `FlagStatus.QUEUED` для повтора. Пропущенные адаптером флаги остаются в очереди. Исключения и превышение 20 секунд сохраняются как попытка с ошибкой. Адаптер выполняется отдельным процессом. Если процесс умер после фактического приема жюри, при повторе возможен ответ о дубле, видимый в истории попыток.
+
+## Надежность и ограничения
+
+SQLite работает в WAL-режиме. Находка, происхождение и добавление флага в очередь фиксируются одной транзакцией. Повторы не создают новую очередь. Сохраняются настройки, код, находки, вердикты и попытки. Блокировка файла допускает один планировщик на базу. После перезапуска незавершенные записи получают `INTERRUPTED`, включенные расписания продолжаются. Флаги в очереди сохраняются. Вывод незавершенного процесса до сбоя контейнера может быть потерян.
+
+До 16 активных скриптов, до 4 параллельных целей на скрипт. Один процесс ограничен таймаутом до 300 секунд, 512 MB виртуальной памяти и 128 KiB вывода. Превышение вывода фиксируется как `OUTPUT_LIMIT`. Регулярка ограничена по времени выполнения. При остановке завершается группа процессов, включая дочерние. Если обход длится дольше периода, следующий начинается после завершения текущего, перекрытия одного скрипта нет. Очередь сдачи использует справедливое распределение исходной фермы между парами скрипт/цель.
+
+Контейнер запускается с непривилегированным пользователем, read-only корнем, ограничениями памяти и числа процессов. Загруженные скрипты и адаптеры являются доверенным кодом команды и выполняются с доступом к данным фермы и сети хоста. Ограничения ресурсов не образуют песочницу для недоверенного кода. Права браузера и токена административные. Автоматического удаления истории нет, следи за размером базы.
+
+Docker перезапускает завершившийся контейнер. `/healthz` проверяет heartbeat планировщика, Docker healthcheck отмечает недоступность. Сам статус `unhealthy` не выполняет перезапуск. Тесты ниже проверяют восстановление при ошибках задач. Гарантий непрерывной работы при любых сбоях нет.
+
+Резервная копия скачивается из боковой панели или `/api/v1/backup`. В нее входят код и параметры адаптера, включая токены жюри. Для восстановления останови контейнер, замени `/opt/destructive-farm/data/farm.sqlite` копией, убери соответствующие старые `-wal` и `-shm`, выставь владельца `10001:10001` и запусти контейнер. База upstream `server/flags.sqlite` остается отдельной, автоматический перенос старой истории в новую панель не реализован.
+
+## Сквозная проверка
+
+`examples/mock_services.py` поднимает только на loopback GET-сервисы 48764 и 48766 и имитатор жюри 48765. Сервисы обновляют флаги каждые 30 секунд и выдают одну заведомо неверную строку для теста отказа. Имитатор сохраняет принятые флаги в SQLite.
+
+```bash
+python3 examples/mock_services.py
+# В другом терминале, с доступом фермы к loopback этой машины
+FARM_URL=http://127.0.0.1:48763 FARM_TOKEN=YOUR_TOKEN python3 tests/hosted_smoke.py
+```
+
+Тест создает записи, сохраняет историю, меняет конфигурацию сдачи на локальное имитационное жюри и останавливает созданные скрипты. Выполняй на тестовой установке. Проверяются GET-сбор, дубли, retry после HTTP 503, принятие и отклонение, остановка, таймаут, исключение Python, переполнение вывода, multipart-загрузка, API внешних флагов, фильтр истории, бэкап, аутентификация и входные данные.
+
+Исходная документация доступна в [docs/ru/index.md](docs/ru/index.md). Лицензия MIT и авторство upstream сохранены в [LICENSE.txt](LICENSE.txt).

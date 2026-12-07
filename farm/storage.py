@@ -1,0 +1,98 @@
+import contextlib
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+DATA = Path(os.environ.get('FARM_DATA', './data')).resolve()
+DATA.mkdir(parents=True, exist_ok=True)
+
+DEFAULTS = {
+    'protocol': 'disabled', 'submit_period': 5, 'submit_limit': 50,
+    'flag_lifetime': 300, 'config': {}, 'custom_code': '',
+}
+
+
+@contextlib.contextmanager
+def connect():
+    db = sqlite3.connect(DATA / 'farm.sqlite', timeout=30)
+    db.row_factory = sqlite3.Row
+    db.execute('PRAGMA foreign_keys=ON')
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def init():
+    with connect() as db:
+        db.execute('PRAGMA journal_mode=WAL')
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS services (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL, targets TEXT NOT NULL,
+            flag_regex TEXT NOT NULL, period REAL NOT NULL, timeout REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS scripts (
+            id INTEGER PRIMARY KEY, service_id INTEGER NOT NULL REFERENCES services(id),
+            name TEXT NOT NULL, code TEXT NOT NULL, flag_regex TEXT,
+            period REAL, timeout REAL, enabled INTEGER NOT NULL DEFAULT 0,
+            next_run REAL NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS runs (
+            id INTEGER PRIMARY KEY, script_id INTEGER REFERENCES scripts(id),
+            service_id INTEGER REFERENCES services(id), script_name TEXT NOT NULL,
+            target TEXT NOT NULL, started REAL NOT NULL, finished REAL,
+            status TEXT NOT NULL, output TEXT NOT NULL DEFAULT '', exit_code INTEGER,
+            found INTEGER NOT NULL DEFAULT 0, fresh INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS flags (
+            flag TEXT PRIMARY KEY, script_name TEXT NOT NULL, target TEXT NOT NULL,
+            service_id INTEGER REFERENCES services(id), created REAL NOT NULL,
+            status TEXT NOT NULL DEFAULT 'QUEUED', response TEXT NOT NULL DEFAULT '',
+            attempts INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS discoveries (
+            id INTEGER PRIMARY KEY, flag TEXT NOT NULL REFERENCES flags(flag),
+            run_id INTEGER REFERENCES runs(id), script_id INTEGER REFERENCES scripts(id),
+            service_id INTEGER REFERENCES services(id), script_name TEXT NOT NULL,
+            target TEXT NOT NULL, created REAL NOT NULL, duplicate INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS attempts (
+            id INTEGER PRIMARY KEY, flag TEXT NOT NULL REFERENCES flags(flag),
+            created REAL NOT NULL, status TEXT NOT NULL, response TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY, created REAL NOT NULL, message TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS discovery_time ON discoveries(created);
+        CREATE INDEX IF NOT EXISTS discovery_script ON discoveries(script_id,created);
+        CREATE INDEX IF NOT EXISTS run_script ON runs(script_id,started);
+        CREATE INDEX IF NOT EXISTS run_service ON runs(service_id,started);
+        CREATE INDEX IF NOT EXISTS flags_queue ON flags(status,created);
+        CREATE INDEX IF NOT EXISTS attempt_flag ON attempts(flag,created);
+        ''')
+        # A worker may have died between recording a start and completing it.
+        db.execute("UPDATE runs SET status='INTERRUPTED',finished=? WHERE finished IS NULL", (time.time(),))
+
+
+def rows(sql, args=()):
+    with connect() as db:
+        return [dict(row) for row in db.execute(sql, args)]
+
+
+def event(message):
+    with connect() as db:
+        db.execute('INSERT INTO events(created,message) VALUES (?,?)', (time.time(), message[:4000]))
+
+
+def ingest(values, script_name, target, service_id=None, script_id=None, run_id=None):
+    """Deduplication and provenance are committed in the same transaction."""
+    fresh = 0
+    with connect() as db:
+        for flag in values:
+            cur = db.execute('INSERT OR IGNORE INTO flags(flag,script_name,target,service_id,created) VALUES (?,?,?,?,?)',
+                             (flag, script_name, target, service_id, time.time()))
+            duplicate = cur.rowcount == 0
+            fresh += not duplicate
+            db.execute('''INSERT INTO discoveries
+                (flag,run_id,script_id,service_id,script_name,target,created,duplicate)
+                VALUES (?,?,?,?,?,?,?,?)''',
+                (flag, run_id, script_id, service_id, script_name, target, time.time(), duplicate))
+        if run_id:
+            db.execute('UPDATE runs SET found=found+?,fresh=fresh+? WHERE id=?', (len(values), fresh, run_id))
+    return fresh
