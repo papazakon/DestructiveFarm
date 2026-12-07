@@ -43,7 +43,7 @@ docker build -t destructive-farm:next .
 if docker inspect destructive-farm >/dev/null 2>&1; then
     # SQLite's backup API includes the WAL and provides a consistent snapshot.
     docker exec destructive-farm python -c 'import sqlite3; a=sqlite3.connect("/data/farm.sqlite"); b=sqlite3.connect("/tmp/backup.sqlite"); a.backup(b); b.close()'
-    docker cp destructive-farm:/tmp/backup.sqlite "$BASE/backups/$(date -u +%Y%m%dT%H%M%SZ).sqlite"
+    docker exec destructive-farm cat /tmp/backup.sqlite > "$BASE/backups/$(date -u +%Y%m%dT%H%M%SZ).sqlite"
     docker stop -t 25 destructive-farm
     docker rename destructive-farm "destructive-farm-previous-$(date +%s)"
 fi
