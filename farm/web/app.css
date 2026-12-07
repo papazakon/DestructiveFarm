@@ -109,8 +109,10 @@ nav button.selected {
 
 main {
     margin-left: 242px;
-    padding: 35px 44px;
-    max-width: 1800px
+    width: calc(100% - 242px);
+    min-width: 0;
+    padding: 35px clamp(24px, 2.4vw, 64px);
+    max-width: none
 }
 
 header,
@@ -684,6 +686,7 @@ button.link {
 
     main {
         margin-left: 190px;
+        width: calc(100% - 190px);
         padding: 25px
     }
 
@@ -721,6 +724,7 @@ button.link {
 
     main {
         margin: 0;
+        width: 100%;
         padding: 18px
     }
 
