@@ -390,7 +390,7 @@ $('#script-code').onkeydown = event => {
 };
 async function runDetails(id) {
     const row = await api('runs/' + id);
-    $('#detail-title').textContent = `${row.script_name} · ${row.target}`;
+    $('#detail-title').textContent = `${row.script_name} · ${row.team_name || row.target}${row.service_name ? ' · ' + row.service_name : ''}`;
     $('#detail-content').innerHTML = `<p>${ago(row.started)} · ${badge(row.status)} · exit ${escapeHTML(row.exit_code)}</p><h3>Найденные флаги</h3>${table(['Флаг','Находка','Сдача'],row.flags.map(flag=>`<tr><td class="code"><button class="link" data-flag="${escapeHTML(flag.flag)}">${escapeHTML(flag.flag)}</button></td><td>${flag.duplicate?'Повторная':'Новая'}</td><td>${badge(flag.status)} ${escapeHTML(flag.response)}</td></tr>`))}<details open><summary>Вывод stdout и stderr</summary><pre>${escapeHTML(row.output || 'Вывода пока нет')}</pre></details>`;
     if (!$('#detail-dialog').open) $('#detail-dialog').showModal();
 }
@@ -399,7 +399,7 @@ async function flagDetails(flag) {
         flag
     }));
     $('#detail-title').textContent = flag;
-    $('#detail-content').innerHTML = `<h3>Находки и локальные дубли</h3>${table(['Время','Скрипт','Цель','Результат'],row.discoveries.map(item=>`<tr><td>${date(item.created)}</td><td>${escapeHTML(item.script_name)}</td><td>${escapeHTML(item.target)}</td><td>${item.duplicate?'Дубль, повторно в очередь не добавлен':'Новый'}</td></tr>`))}<h3>Попытки сдачи жюри</h3>${table(['Время','Вердикт','Ответ'],row.attempts.map(item=>`<tr><td>${date(item.created)}</td><td>${badge(item.status)}</td><td>${escapeHTML(item.response)}</td></tr>`))}`;
+    $('#detail-content').innerHTML = `<h3>Находки и локальные дубли</h3>${table(['Время','Скрипт','Источник','Результат'],row.discoveries.map(item=>`<tr><td>${ago(item.created)}</td><td>${escapeHTML(item.script_name)}</td><td title="${escapeHTML(item.target)}">${escapeHTML(item.team_name || item.target)}<br><span class="muted">${escapeHTML(item.service_name)}</span></td><td>${item.duplicate?'Дубль, повторно в очередь не добавлен':'Новый'}</td></tr>`))}<h3>Попытки сдачи жюри</h3>${table(['Время','Вердикт','Ответ'],row.attempts.map(item=>`<tr><td>${ago(item.created)}</td><td>${badge(item.status)}</td><td>${escapeHTML(item.response)}</td></tr>`))}`;
     if (!$('#detail-dialog').open) $('#detail-dialog').showModal();
 }
 
