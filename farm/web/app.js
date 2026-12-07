@@ -159,7 +159,7 @@ function lastRun(script) {
     const statuses = last.statuses.split(',');
     let status = statuses.length === 1 ? statuses[0] : 'PARTIAL';
     if (script.running) status = 'RUNNING';
-    return `${ago(last.started)} · ${last.found} флаг. ${badge(status)}`;
+    return `${ago(last.started)} · ${last.found} флаг. <button class="result-badge" data-run="${last.id}" title="Открыть результат и вывод">${badge(status)}</button>`;
 }
 
 function renderServices() {
@@ -232,7 +232,8 @@ async function refresh() {
             ['Принято жюри', lifetime.accepted],
             ['Ожидают сдачи', lifetime.queued]
         ].map(([label, value]) => `<div class="metric"><span>${label}</span><strong>${value}</strong></div>`).join('');
-        $('#counter-since').textContent = lifetime.since ? 'С ' + date(lifetime.since) : 'Ожидание первой находки';
+        $('#counter-since').textContent = '';
+        $('#totals').title = lifetime.since ? 'Учет с ' + date(lifetime.since) : 'Ожидание первой находки';
         $('#counter-details').innerHTML = table(['Показатель', 'Значение'], [
             ['Обнаружений с учетом повторов', lifetime.found],
             ['Локальных повторов', lifetime.duplicates],
@@ -392,6 +393,7 @@ async function flagDetails(flag) {
 
 function showCounters(kind, id) {
     const counter = lifetimeFor(kind, id);
+    const rolling = kind === 'scripts' ? sumFor(id) : sumFor(null, id);
     const source = (kind === 'scripts' ? scripts : services).find(item => item.id === id);
     $('#detail-title').textContent = source.name + ' · за все время';
     $('#detail-content').innerHTML = table(['Показатель', 'Количество'], [
@@ -399,7 +401,8 @@ function showCounters(kind, id) {
         ['Передано на сдачу', counter.submitted], ['Принято жюри', counter.accepted],
         ['Отклонено', counter.rejected], ['В очереди', counter.queued],
         ['Исключено по сроку ожидания', counter.skipped],
-        ['Локальных повторов', counter.duplicates], ['Попыток сдачи', counter.attempts]
+        ['Локальных повторов', counter.duplicates], ['Попыток сдачи', counter.attempts],
+        ['Новых за выбранное время', rolling.fresh], ['Повторов за выбранное время', rolling.duplicates]
     ].map(([label, value]) => `<tr><td>${label}</td><td>${value}</td></tr>`)) +
     '<p class="muted">Флаги и вердикты относятся к первому источнику. Другие обнаружения учитываются как повторы. Счетчики сохраняются после остановки, переименования и перезапуска.</p>';
     $('#detail-dialog').showModal();

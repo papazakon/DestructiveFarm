@@ -306,6 +306,12 @@ label.inline {
     font-size: 18px;
 }
 
+.result-badge {
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+
 #script-dialog {
     width: min(1050px, 94vw);
 }
