@@ -229,6 +229,29 @@ class StatisticsTest(unittest.TestCase):
         value['max_instances']=1.5
         self.assertEqual(client.put('/api/v1/services/1',headers=headers,json=value).status_code,400)
 
+    def test_scheduler_claim_reads_current_config_and_limits(self):
+        from farm.engine import Engine
+        engine = Engine()
+        with storage.connect() as db:
+            db.execute("UPDATE services SET own_target='own:80',max_instances=2 WHERE id=1")
+            db.execute('UPDATE scripts SET enabled=1,next_run=0 WHERE id=1')
+        first = engine.claim_script(1)
+        self.assertEqual(first['own_target'], 'own:80')
+        self.assertEqual(engine.instance_counts[1],1)
+        self.assertIsNone(engine.claim_script(1))
+        with storage.connect() as db:
+            db.execute('UPDATE scripts SET next_run=0 WHERE id=1')
+        self.assertIsNotNone(engine.claim_script(1))
+        self.assertEqual(engine.instance_counts[1],2)
+        with storage.connect() as db:
+            db.execute('UPDATE scripts SET next_run=0 WHERE id=1')
+        self.assertIsNone(engine.claim_script(1))
+        engine.stop_script(1)
+        self.assertTrue(engine.canceled(first))
+        with storage.connect() as db:
+            db.execute('UPDATE services SET archived=1 WHERE id=1')
+        self.assertIsNone(engine.claim_script(1))
+
     def test_invalid_inputs_and_database_failure_are_controlled(self):
         os.environ['FARM_TOKEN'] = 'test-token'
         from farm.app import app

@@ -261,8 +261,8 @@ def save_service(sid=None):
         if archived:
             stopped = [row['id'] for row in db.execute('SELECT id FROM scripts WHERE service_id=?', (sid,))]
             db.execute('UPDATE scripts SET enabled=0 WHERE service_id=?', (sid,))
-    for script_id in stopped:
-        engine.stop_script(script_id)
+            for script_id in stopped:
+                engine.stop_script(script_id)
     return jsonify(id=sid)
 
 
@@ -342,8 +342,8 @@ def action(sid, action):
             fail('Сервис в архиве. Сначала восстанови его в настройках.')
         db.execute('UPDATE scripts SET enabled=?,next_run=? WHERE id=?',
                    (action != 'stop', 0 if action != 'stop' else time.time(), sid))
-    if action == 'stop':
-        engine.stop_script(sid)
+        if action == 'stop':
+            engine.stop_script(sid)
     return jsonify(ok=True)
 
 

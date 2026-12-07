@@ -78,6 +78,28 @@ class Engine:
         with self.lock:
             return self.generations.get(script['id'], 0) != script['_generation']
 
+    def claim_script(self, sid):
+        # Read the current configuration and reserve the slot together. A stop,
+        # edit and start must not dispatch a stale snapshot fetched earlier.
+        with self.lock:
+            with store.connect() as db:
+                row = db.execute('''SELECT s.*,g.targets,g.target_names,g.own_target,
+                    g.flag_regex AS group_regex,g.period AS group_period,g.timeout AS group_timeout,
+                    g.max_instances AS group_max_instances FROM scripts s JOIN services g ON s.service_id=g.id
+                    WHERE s.id=? AND s.enabled=1 AND g.archived=0''',(sid,)).fetchone()
+                if not row:
+                    return None
+                script = dict(row)
+                now = time.time()
+                if self.instance_counts.get(sid,0) >= (script['max_instances'] or script['group_max_instances']) or script['next_run']>now or sum(self.instance_counts.values())>=16:
+                    return None
+                db.execute('UPDATE scripts SET next_run=? WHERE id=?',
+                           (now+(script['period'] or script['group_period']),sid))
+                script['_generation'] = self.generations.get(sid,0)
+            self.active.add(sid)
+            self.instance_counts[sid] = self.instance_counts.get(sid,0)+1
+            return script
+
     async def loop(self):
         self.event_loop = asyncio.get_running_loop()
         tasks = set()
@@ -88,27 +110,13 @@ class Engine:
                 async with self.condition:
                     self.target_limit = config.get('runner_concurrency', 16)
                     self.condition.notify_all()
-                scripts = await asyncio.to_thread(store.rows, '''SELECT s.*,g.targets,g.target_names,g.own_target,
-                    g.flag_regex AS group_regex,g.period AS group_period,g.timeout AS group_timeout,
-                    g.max_instances AS group_max_instances
-                    FROM scripts s JOIN services g ON s.service_id=g.id WHERE s.enabled=1 AND g.archived=0''')
-                for script in scripts:
-                    sid = script['id']
-                    with self.lock:
-                        if self.instance_counts.get(sid, 0) >= (script['max_instances'] or script['group_max_instances']) or script['next_run'] > time.time() or sum(self.instance_counts.values()) >= 16:
-                            continue
-                    def claim(script=script):
-                        now = time.time()
-                        with store.connect() as db:
-                            cursor = db.execute('UPDATE scripts SET next_run=? WHERE id=? AND enabled=1 AND next_run<=?',
-                                (now + (script['period'] or script['group_period']), script['id'], now))
-                            return cursor.rowcount == 1
-                    if not await asyncio.to_thread(claim):
+                scripts = await asyncio.to_thread(store.rows, '''SELECT s.id FROM scripts s
+                    JOIN services g ON s.service_id=g.id WHERE s.enabled=1 AND g.archived=0''')
+                for row in scripts:
+                    sid = row['id']
+                    script = await asyncio.to_thread(self.claim_script,sid)
+                    if not script:
                         continue
-                    with self.lock:
-                        self.active.add(sid)
-                        self.instance_counts[sid] = self.instance_counts.get(sid, 0) + 1
-                        script['_generation'] = self.generations.get(sid, 0)
                     task = asyncio.create_task(self.run_batch(script))
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)

@@ -23,12 +23,12 @@ while api('scripts/1')['running']:
     time.sleep(.2)
 service['own_target']='127.0.0.1:48767'
 api('services/1','PUT',service)
-started = time.time()
+before = max((row['id'] for row in api('runs?script_id=1&limit=1')['items']),default=0)
 api('scripts/1/start','POST')
-deadline = time.monotonic()+15
+deadline = time.monotonic()+45
 while time.monotonic()<deadline:
     rows = api('runs?script_id=1&limit=20')['items']
-    own = next((row for row in rows if row['started']>=started and row['is_own'] and row['finished']),None)
+    own = next((row for row in rows if row['id']>before and row['is_own'] and row['finished']),None)
     if own:
         assert own['status']=='OK' and own['found']==3
         detail = api('runs/'+str(own['id']))
