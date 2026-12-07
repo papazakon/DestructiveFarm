@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import sqlite3
 import time
 from datetime import timedelta
 
@@ -36,8 +37,11 @@ def pattern(value):
     if not isinstance(value, str) or not value or len(value) > 2000:
         fail('Flag regex is required, maximum 2000 characters')
     compiled = regex.compile(value)
-    if compiled.search('', timeout=.1):
-        fail('Flag regex must not match an empty string')
+    try:
+        if compiled.search('', timeout=.1):
+            fail('Flag regex must not match an empty string')
+    except (TimeoutError, RecursionError):
+        fail('Регулярное выражение слишком сложное для проверки')
     return value
 
 
@@ -150,6 +154,9 @@ def error(error):
         return jsonify(error=error.description), error.code
     if isinstance(error, (ValueError, KeyError, TypeError, SyntaxError, regex.error)):
         return jsonify(error=str(error)), 400
+    if isinstance(error, sqlite3.OperationalError):
+        app.logger.exception('Database operation unavailable')
+        return jsonify(error='База временно недоступна. Повтори запрос или проверь диск и журнал сервера.'), 503
     app.logger.exception('Request failed')
     return jsonify(error='Internal error, see server logs'), 500
 
@@ -195,7 +202,11 @@ def save_service(sid=None):
     for entry in targets:
         team = ''
         if isinstance(entry, dict):
+            if not isinstance(entry.get('address'), str) or not isinstance(entry.get('team', ''), str):
+                fail('Target address and team must be strings')
             address, team = entry['address'].strip(), entry.get('team', '').strip()
+        elif not isinstance(entry, str):
+            fail('Target must be a host:port string or an object with address and team')
         elif '|' in entry:
             team, address = (part.strip() for part in entry.split('|', 1))
         else:
@@ -399,6 +410,10 @@ def configuration():
     if not isinstance(enabled, bool):
         fail('submission_enabled must be a boolean')
     data['submission_enabled'] = enabled
+    expire = request.json.get('expire_queued', False)
+    if not isinstance(expire, bool):
+        fail('expire_queued must be a boolean')
+    data['expire_queued'] = expire
     with store.connect() as db:
         db.execute('INSERT OR REPLACE INTO settings(id,value) VALUES(1,?)', (json.dumps(data),))
     return jsonify(ok=True)

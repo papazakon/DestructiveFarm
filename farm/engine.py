@@ -227,8 +227,9 @@ class Engine:
     def submit(self, config):
         try:
             cutoff = time.time() - config['flag_lifetime']
-            with store.connect() as db:
-                db.execute("UPDATE flags SET status='SKIPPED',response='Flag lifetime exceeded' WHERE status='QUEUED' AND created<?", (cutoff,))
+            if config.get('expire_queued', False):
+                with store.connect() as db:
+                    db.execute("UPDATE flags SET status='SKIPPED',response='Flag lifetime exceeded' WHERE status='QUEUED' AND created<?", (cutoff,))
             if config['protocol'] == 'disabled' or not config.get('submission_enabled', True):
                 return
             queued = store.rows("SELECT * FROM flags WHERE status='QUEUED'")

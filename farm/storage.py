@@ -11,6 +11,7 @@ DEFAULTS = {
     'protocol': 'ructf_tcp', 'submission_enabled': False, 'submit_period': 5, 'submit_limit': 50,
     'flag_lifetime': 300, 'config': {}, 'custom_code': '',
     'runner_concurrency': 16,
+    'expire_queued': False,
 }
 
 

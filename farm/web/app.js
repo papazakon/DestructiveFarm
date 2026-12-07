@@ -51,16 +51,27 @@ const examples = {
 };
 async function api(path, method = 'GET', body) {
     const apiPath = path.startsWith('/api/') ? path : '/api/v1/' + path;
-    const response = await fetch(new URL(apiPath, window.location.origin), {
-        method,
-        headers: body === undefined ? {} : {
-            'Content-Type': 'application/json'
-        },
-        body: body === undefined ? undefined : JSON.stringify(body)
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || response.statusText);
-    return data;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30000);
+        try {
+            const response = await fetch(new URL(apiPath, window.location.origin), {
+                method, signal: controller.signal,
+                headers: body === undefined ? {} : {'Content-Type': 'application/json'},
+                body: body === undefined ? undefined : JSON.stringify(body)
+            });
+            if (response.status === 401) window.location.assign('/login');
+            if (method === 'GET' && [502, 503, 504].includes(response.status) && attempt < 2) continue;
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || response.statusText);
+            return data;
+        } catch (error) {
+            if (method !== 'GET' || attempt === 2) throw error;
+            await new Promise(resolve => setTimeout(resolve, 300));
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
 }
 
 function notice(error) {
@@ -266,6 +277,7 @@ async function loadSettings() {
     if (config.protocol === 'disabled') config.protocol = 'ructf_tcp';
     fillForm($('#settings-form'), config);
     $('#settings-form').elements.submission_enabled.checked = config.submission_enabled;
+    $('#settings-form').elements.expire_queued.checked = config.expire_queued;
 }
 
 function showService(id) {
@@ -488,6 +500,7 @@ $('#settings-form').onsubmit = async event => {
         const data = Object.fromEntries(new FormData(event.target));
         data.config = JSON.parse(data.config);
         data.submission_enabled = event.target.elements.submission_enabled.checked;
+        data.expire_queued = event.target.elements.expire_queued.checked;
         await api('settings', 'PUT', data);
         $('#settings-result').textContent = 'Настройки сохранены';
     } catch (error) {

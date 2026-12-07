@@ -97,8 +97,9 @@ PUT `/api/v1/settings` заменяет всю конфигурацию. GET в�
   "submit_limit":50,
   "flag_lifetime":300,
   "submission_enabled":true,
+  "expire_queued":false,
   "runner_concurrency":16
 }
 ```
 
-Протоколы `ructf_tcp`, `ructf_http`, `forcad_tcp`, `volgactf`, `custom`. Старое значение disabled читается для совместимости. В новом UI отправка регулируется submission_enabled, ее выключение не меняет выбранный адаптер. runner_concurrency регулирует параллельность целей от 1 до 16. Для `custom` передай код `submit_flags(flags, config)` в custom_code, контракт в README. Текущая отправка заканчивается с предыдущим snapshot настроек, следующая использует новый. Таймаут адаптера 20 секунд, исключения сохраняются в истории и оставляют флаги в очереди.
+Протоколы `ructf_tcp`, `ructf_http`, `forcad_tcp`, `volgactf`, `custom`. Старое значение disabled читается для совместимости. В новом UI отправка регулируется submission_enabled, ее выключение не меняет выбранный адаптер. runner_concurrency регулирует параллельность целей от 1 до 16. expire_queued=false сохраняет очередь при сбое жюри без ограничения времени. При true применяется flag_lifetime. Для `custom` передай код `submit_flags(flags, config)` в custom_code, контракт в README. Текущая отправка заканчивается с предыдущим snapshot настроек, следующая использует новый. Таймаут адаптера 20 секунд, исключения сохраняются в истории и оставляют флаги в очереди.
