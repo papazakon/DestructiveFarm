@@ -12,7 +12,8 @@ RESPONSES = {
 
 
 def submit_flags(flags, config):
-    h = Helper(config['SYSTEM_HOST'])
+    h = Helper(config['SYSTEM_HOST'], config.get('SYSTEM_PORT', 80),
+               config.get('SYSTEM_URL_PATH', 'api/submit'))
     codes = h.attack(*[item.flag for item in flags])
 
     for item, code in zip(flags, codes):

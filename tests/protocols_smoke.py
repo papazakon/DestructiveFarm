@@ -8,6 +8,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class HTTPJury(BaseHTTPRequestHandler):
+    def do_POST(self):
+        from themis.finals.attack.result import Result
+        flags = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(json.dumps([Result.SUCCESS_FLAG_ACCEPTED.value for flag in flags]).encode())
+
     def do_PUT(self):
         flags = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.send_response(200)
@@ -30,7 +38,7 @@ class TCPJury(socketserver.StreamRequestHandler):
 
 def check(protocol, config):
     request = {'settings': {'protocol': protocol, 'config': config}, 'flags': [{
-        'flag': 'MOCK_FLAG', 'script_name': 'test', 'target': 'loopback',
+        'flag': 'a' * 32 + '=', 'script_name': 'test', 'target': 'loopback',
         'created': 0, 'status': 'QUEUED', 'response': '',
     }]}
     process = subprocess.run([sys.executable, '-m', 'farm.protocol_worker'], input=json.dumps(request),
@@ -43,6 +51,7 @@ if __name__ == '__main__':
     with ThreadingHTTPServer(('127.0.0.1', 0), HTTPJury) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         check('ructf_http', {'SYSTEM_URL': f'http://127.0.0.1:{server.server_port}/flags', 'SYSTEM_TOKEN': 'mock'})
+        check('volgactf', {'SYSTEM_HOST': '127.0.0.1', 'SYSTEM_PORT': server.server_port})
         server.shutdown()
     for protocol in ('ructf_tcp', 'forcad_tcp'):
         with socketserver.ThreadingTCPServer(('127.0.0.1', 0), TCPJury) as server:
