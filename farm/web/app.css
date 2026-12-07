@@ -399,7 +399,15 @@ label.inline {
     display: flex;
     gap: 10px;
     flex-wrap: wrap;
-    margin: 15px 0
+    margin: 15px 0;
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 260px;
+}
+
+.filters select {
+    width: min(280px, 100%);
+    min-width: 0;
 }
 
 .service header {
